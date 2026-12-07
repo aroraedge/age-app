@@ -181,7 +181,9 @@ input, select, textarea { font: inherit; color: var(--ink); }
 .banner .grow p { margin: 2px 0 0; font-size: 15px; color: var(--ink-2); }
 
 /* ---------- job page ---------- */
-.job-hero { background: var(--steel); color: #fff; padding: 14px 16px 18px; }
+/* Leave room for the iPhone status bar (clock, battery) so the back, bell and
+   edit buttons are not underneath it, where iOS takes the taps. */
+.job-hero { background: var(--steel); color: #fff; padding: calc(env(safe-area-inset-top) + 14px) 16px 18px; }
 .job-hero .row .icon-btn { color: #fff; }
 .job-hero h1 { margin: 6px 0 8px; }
 .job-hero .meta { display: flex; flex-wrap: wrap; gap: 8px 16px; font-size: 15px; opacity: .85; }
@@ -322,7 +324,7 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
 .switch input:checked::after { transform: translateX(20px); }
 
 .sheet-backdrop { position: fixed; inset: 0; z-index: 50; background: rgba(15, 18, 22, .5); display: flex; align-items: flex-end; justify-content: center; animation: fade .15s; }
-.sheet { width: 100%; max-width: 560px; max-height: 92vh; background: var(--bg); border-radius: 20px 20px 0 0; display: flex; flex-direction: column; animation: up .2s ease-out; }
+.sheet { width: 100%; max-width: 560px; max-height: min(92vh, calc(100dvh - env(safe-area-inset-top) - 12px)); background: var(--bg); border-radius: 20px 20px 0 0; display: flex; flex-direction: column; animation: up .2s ease-out; }
 @media (min-width: 640px) { .sheet-backdrop { align-items: center; } .sheet { border-radius: 20px; } }
 .sheet-head { display: flex; align-items: center; justify-content: space-between; padding: 16px 12px 8px 18px; }
 .sheet-body { padding: 8px 18px 18px; overflow-y: auto; }
