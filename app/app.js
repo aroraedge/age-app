@@ -255,5 +255,12 @@ function TodayCard() {
   </section>`;
 }
 
+// iPhone keyboard fix: while someone is typing, hide the bottom menu and the
+// floating + button. Otherwise iOS floats them up over the keyboard and they
+// cover the field's send button. (Team chat keeps its own layout.)
+const isTypingField = (el) => el && (el.tagName === "TEXTAREA" || (el.tagName === "INPUT" && !/^(checkbox|radio|button|submit|file|range|color)$/i.test(el.type))) && !el.closest(".chat");
+document.addEventListener("focusin", (e) => { if (isTypingField(e.target)) document.body.classList.add("typing"); });
+document.addEventListener("focusout", () => setTimeout(() => { if (!isTypingField(document.activeElement)) document.body.classList.remove("typing"); }, 50));
+
 boot();
 render(html`<${Root} />`, document.getElementById("root"));

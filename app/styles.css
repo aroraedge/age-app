@@ -219,8 +219,13 @@ input, select, textarea { font: inherit; color: var(--ink); }
 .feed-body img { margin-top: 8px; width: 160px; height: 120px; object-fit: cover; border-radius: 10px; display: block; }
 .day-label { font-family: var(--font-head); font-weight: 700; text-transform: uppercase; letter-spacing: .1em; color: var(--muted); font-size: 12px; margin: 10px 0 4px 48px; }
 
-.composer { display: flex; gap: 8px; align-items: flex-end; margin-bottom: 18px; }
-.composer textarea { flex: 1; min-height: 48px; max-height: 160px; resize: vertical; }
+.composer { display: flex; flex-direction: column; gap: 8px; margin-bottom: 18px; }
+.composer textarea { width: 100%; min-height: 76px; max-height: 200px; resize: none; }
+.composer .composer-send { align-self: flex-end; min-height: 50px; min-width: 150px; }
+.composer .composer-send svg { flex: none; }
+@media (max-width: 560px) { .composer .composer-send { align-self: stretch; width: 100%; } }
+.btn, .icon-btn, .fab, .bottomnav a { touch-action: manipulation; }
+body.typing .bottomnav, body.typing .fab { display: none; }
 
 /* ---------- tasks ---------- */
 .task { display: flex; align-items: center; gap: 12px; padding: 12px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; }

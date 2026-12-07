@@ -270,14 +270,15 @@ function NotesPanel({ est, notes, onChanged }) {
     setBusy(true);
     const ok = await act(() => api.insert("estimate_notes", { estimate_id: est.id, user_id: s.me.id, body: text.trim() }));
     setBusy(false);
-    if (ok) { setText(""); onChanged(); }
+    if (ok) { setText(""); onChanged(); document.activeElement?.blur?.(); }
   }
   const sorted = [...notes].sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
   return html`<div class="field">
     <span class="field-label">Notes · ${notes.length}</span>
     <div class="composer" style="margin-bottom:10px">
       <textarea rows="2" placeholder="Add a note (only bosses see these)" value=${text} onInput=${(e) => setText(e.target.value)}></textarea>
-      <button class="btn" disabled=${busy || !text.trim()} onClick=${add} aria-label="Add note">${I.send}</button>
+      <button class="btn composer-send" type="button" disabled=${busy || !text.trim()}
+        onMouseDown=${(e) => e.preventDefault()} onClick=${add}>${I.send}<span>Add note</span></button>
     </div>
     ${sorted.map((n) => html`<div class="est-note" key=${n.id}>
       <${Avatar} id=${n.user_id} size=${28} />

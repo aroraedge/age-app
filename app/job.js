@@ -118,7 +118,7 @@ function TimelineTab({ job, detail, urls, reloadDetail }) {
     if (!text.trim()) return;
     setBusy(true);
     const ok = await act(() => api.insert("notes", { job_id: job.id, user_id: s.me.id, body: text.trim() }));
-    if (ok) { setText(""); reloadDetail(); }
+    if (ok) { setText(""); reloadDetail(); document.activeElement?.blur?.(); }
     setBusy(false);
   }
 
@@ -148,7 +148,8 @@ function TimelineTab({ job, detail, urls, reloadDetail }) {
   return html`<div>
     <div class="composer">
       <textarea placeholder="Add a note for the crew…" value=${text} onInput=${(e) => setText(e.target.value)} rows="2"></textarea>
-      <button class="btn" disabled=${busy || !text.trim()} onClick=${addNote} aria-label="Post note">${I.send}</button>
+      <button class="btn composer-send" type="button" disabled=${busy || !text.trim()}
+        onMouseDown=${(e) => e.preventDefault()} onClick=${addNote}>${I.send}<span>Post note</span></button>
     </div>
     ${!detail.loaded ? html`<div class="loading" style="min-height:120px"><div class="spinner"></div></div>` : html`<div class="feed">
       ${events.map((e, i) => {
