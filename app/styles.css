@@ -323,7 +323,7 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
 .switch input:checked { background: var(--done); }
 .switch input:checked::after { transform: translateX(20px); }
 
-.sheet-backdrop { position: fixed; inset: 0; z-index: 50; background: rgba(15, 18, 22, .5); display: flex; align-items: flex-end; justify-content: center; animation: fade .15s; }
+.sheet-backdrop { position: fixed; inset: 0; z-index: 70; background: rgba(15, 18, 22, .5); display: flex; align-items: flex-end; justify-content: center; animation: fade .15s; }
 .sheet { width: 100%; max-width: 560px; max-height: min(92vh, calc(100dvh - env(safe-area-inset-top) - 12px)); background: var(--bg); border-radius: 20px 20px 0 0; display: flex; flex-direction: column; animation: up .2s ease-out; }
 @media (min-width: 640px) { .sheet-backdrop { align-items: center; } .sheet { border-radius: 20px; } }
 .sheet-head { display: flex; align-items: center; justify-content: space-between; padding: 16px 12px 8px 18px; }
@@ -575,3 +575,10 @@ img.avatar.photo { object-fit: cover; display: inline-block; background: var(--s
 .tg-now { position: absolute; left: -1px; right: 0; height: 2px; background: var(--danger); z-index: 2; pointer-events: none; }
 .tg-now::before { content: ""; position: absolute; left: -5px; top: -4px; width: 10px; height: 10px; border-radius: 50%; background: var(--danger); }
 @media (max-width: 560px) { .tgrid { --gut: 42px; } .tg-hours span { font-size: 9.5px; right: 4px; } .tg-block { font-size: 10px; padding: 2px 3px; } .tg-day b { font-size: 16px; width: 30px; height: 30px; } .tg-scroll { max-height: calc(100dvh - 380px); } }
+
+/* Files: load problem banner + Recently deleted */
+.load-problem { display: flex; align-items: center; gap: 12px; padding: 12px 14px; margin-bottom: 14px; border-radius: 12px;
+  background: color-mix(in srgb, var(--accent) 14%, transparent); border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); }
+.trash { margin-top: 22px; }
+.trash summary { cursor: pointer; font-weight: 700; padding: 8px 0; }
+.trash .li { gap: 8px; }

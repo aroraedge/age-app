@@ -139,9 +139,37 @@ export async function uploadFile(jobId, userId, file, { folder = "photos", capti
     return demoInsert("photos", [{ ...meta, path: dataUrl }]);
   }
   const path = `${userId}/${jobId}/${folder}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${pdf ? "pdf" : "jpg"}`;
-  const { error } = await sb.storage.from("job-photos").upload(path, blob, { contentType: mime });
-  if (error) throw error;
-  return insert("photos", { ...meta, path });
+  // Upload the file itself (retry a couple of times on a weak signal).
+  await retry(async () => {
+    const { error } = await sb.storage.from("job-photos").upload(path, blob, { contentType: mime });
+    if (error && !/already exists|duplicate/i.test(error.message || "")) throw error;
+  });
+  // Save its record. If that can't be saved, the file would be invisible, so retry,
+  // and only then clean up and report a clear error instead of a "silent" upload.
+  try {
+    const rows = await retry(() => insert("photos", { ...meta, path }));
+    if (!rows?.length) throw new Error("not saved");
+    return rows;
+  } catch (err) {
+    await sb.storage.from("job-photos").remove([path]).catch(() => {});
+    throw new Error(`“${file_name}” didn't finish saving. Check your signal and try again.${err?.message && !/not saved/.test(err.message) ? " (" + err.message + ")" : ""}`);
+  }
+}
+
+// Retries a network step that failed for a temporary reason (weak signal, app just woke up).
+const PERMANENT = /row-level security|permission|violates|invalid input|not found|too large|exceeded/i;
+export async function retry(fn, tries = 3) {
+  let last;
+  for (let i = 0; i < tries; i++) {
+    try { return await fn(); }
+    catch (e) {
+      last = e;
+      if (PERMANENT.test(e?.message || "")) throw e;
+      if (sb) await sb.auth.getSession().catch(() => {}); // refreshes an expired sign-in
+      await new Promise((r) => setTimeout(r, 700 * (i + 1) * (i + 1)));
+    }
+  }
+  throw last;
 }
 export const uploadPhoto = (jobId, userId, file, caption) => uploadFile(jobId, userId, file, { folder: "photos", caption });
 
@@ -156,9 +184,21 @@ export async function photoUrls(paths) {
   return Object.fromEntries(paths.map((p) => [p, urlCache.get(p)]));
 }
 
-export async function deletePhoto(photo) {
-  if (!DEMO) await sb.storage.from("job-photos").remove([photo.path]);
+// Deleting a file moves it to "Recently deleted"; nothing is removed for good unless a boss
+// empties it from there. (Before database update 07 is run, this falls back to the old delete.)
+const noTrashColumn = (e) => /deleted_at|deleted_by/.test(e?.message || "") && /column|schema/i.test(e?.message || "");
+export async function deletePhoto(photo, me) {
+  try {
+    await update("photos", { id: photo.id }, { deleted_at: new Date().toISOString(), deleted_by: me || null });
+  } catch (e) {
+    if (!noTrashColumn(e)) throw e;
+    await purgePhoto(photo);
+  }
+}
+export const restorePhoto = (photo) => update("photos", { id: photo.id }, { deleted_at: null, deleted_by: null });
+export async function purgePhoto(photo) {
   await remove("photos", { id: photo.id });
+  if (!DEMO) await sb.storage.from("job-photos").remove([photo.path]);
 }
 
 // ---------------------------------------------------------- estimates

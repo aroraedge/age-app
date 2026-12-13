@@ -14,22 +14,43 @@ export function JobPage({ id, tab }) {
   const s = useStore();
   const job = jobById(id);
   const boss = isBoss();
-  const [detail, setDetail] = useState({ notes: [], photos: [], logs: [], loaded: false });
+  const [detail, setDetail] = useState({ notes: [], photos: [], trash: [], logs: [], loaded: false, failed: false });
   const [urls, setUrls] = useState({});
   const [sheet, setSheet] = useState(null);
 
+  // Loads notes, files and time logs separately, with retries. A failed load never blanks out
+  // what's already on screen, and it shows "Couldn't load" with a Retry button instead of an
+  // empty job (which looked like the files were gone).
   async function reloadDetail() {
-    try {
-      const [notes, photos, logs] = await Promise.all([
-        api.list("notes", { eq: { job_id: id }, order: ["created_at", false] }),
-        api.list("photos", { eq: { job_id: id }, order: ["created_at", false] }),
-        api.list("time_logs", { eq: { job_id: id }, order: ["arrived_at", false] }),
-      ]);
-      setDetail({ notes, photos, logs, loaded: true });
-      if (photos.length) setUrls(await api.photoUrls(photos.map((p) => p.path)));
-    } catch (e) { console.error(e); }
+    const [notes, photos, logs] = await Promise.allSettled([
+      api.retry(() => api.list("notes", { eq: { job_id: id }, order: ["created_at", false] })),
+      api.retry(() => api.list("photos", { eq: { job_id: id }, order: ["created_at", false] })),
+      api.retry(() => api.list("time_logs", { eq: { job_id: id }, order: ["arrived_at", false] })),
+    ]);
+    const failed = [notes, photos, logs].some((r) => r.status === "rejected");
+    if (failed) console.error("job detail load", [notes, photos, logs].filter((r) => r.status === "rejected").map((r) => r.reason));
+    setDetail((d) => {
+      const allFiles = photos.status === "fulfilled" ? photos.value : null;
+      return {
+        notes: notes.status === "fulfilled" ? notes.value : d.notes,
+        photos: allFiles ? allFiles.filter((f) => !f.deleted_at) : d.photos,
+        trash: allFiles ? allFiles.filter((f) => f.deleted_at) : d.trash,
+        logs: logs.status === "fulfilled" ? logs.value : d.logs,
+        loaded: d.loaded || !failed, failed, filesLoaded: d.filesLoaded || !!allFiles,
+      };
+    });
+    if (photos.status === "fulfilled" && photos.value.length) {
+      try { setUrls(await api.photoUrls(photos.value.map((p) => p.path))); } catch (e) { console.error(e); }
+    }
   }
   useEffect(() => { reloadDetail(); }, [id, s.openLogs, s.tasks]);
+  // Reload when the app comes back to the screen or the phone gets signal again.
+  useEffect(() => {
+    const again = () => document.visibilityState === "visible" && reloadDetail();
+    document.addEventListener("visibilitychange", again);
+    window.addEventListener("online", again);
+    return () => { document.removeEventListener("visibilitychange", again); window.removeEventListener("online", again); };
+  }, [id]);
 
   if (!job) return html`<main class="page"><${Empty} icon=${I.jobs} title="Job not found" text="It may have been deleted."><a class="btn" href="#/">Back to jobs</a></${Empty}></main>`;
 
@@ -151,7 +172,8 @@ function TimelineTab({ job, detail, urls, reloadDetail }) {
       <button class="btn composer-send" type="button" disabled=${busy || !text.trim()}
         onMouseDown=${(e) => e.preventDefault()} onClick=${addNote}>${I.send}<span>Post note</span></button>
     </div>
-    ${!detail.loaded ? html`<div class="loading" style="min-height:120px"><div class="spinner"></div></div>` : html`<div class="feed">
+    ${detail.failed && html`<${LoadProblem} retry=${reloadDetail} />`}
+    ${!detail.loaded ? (detail.failed ? null : html`<div class="loading" style="min-height:120px"><div class="spinner"></div></div>`) : html`<div class="feed">
       ${events.map((e, i) => {
         const showDay = e.day !== lastDay; lastDay = e.day;
         const label = e.day === today() ? "Today" : fmtDate(e.day, { weekday: "short", month: "short", day: "numeric" });
@@ -344,6 +366,14 @@ export const FOLDERS = {
 const fmtSize = (b) => (!b ? "" : b < 1024 * 1024 ? `${Math.max(1, Math.round(b / 1024))} KB` : `${(b / 1024 / 1024).toFixed(1)} MB`);
 const isPdfRow = (f) => (f.mime || "").includes("pdf");
 
+function LoadProblem({ retry }) {
+  const [busy, setBusy] = useState(false);
+  return html`<div class="load-problem" role="alert">
+    <div class="grow"><strong>Couldn't load everything</strong><div class="small">Your files are safe. This is usually a weak signal.</div></div>
+    <button class="btn" disabled=${busy} onClick=${async () => { setBusy(true); await retry(); setBusy(false); }}>${busy ? "Loading…" : "Retry"}</button>
+  </div>`;
+}
+
 function FilesTab({ job, detail, urls, reloadDetail }) {
   const s = useStore();
   const boss = isBoss();
@@ -355,6 +385,7 @@ function FilesTab({ job, detail, urls, reloadDetail }) {
   const [view, setView] = useState(null);
   const [menu, setMenu] = useState(null);
   const [confirmDel, setConfirmDel] = useState(null);
+  const [confirmPurge, setConfirmPurge] = useState(null);
   useEffect(() => { try { localStorage.setItem("jobFolder", folder); } catch (_) { /* ignore */ } }, [folder]);
 
   const all = detail.photos.map((f) => ({ ...f, folder: f.folder || "photos" }));
@@ -371,22 +402,27 @@ function FilesTab({ job, detail, urls, reloadDetail }) {
     const files = [...e.target.files];
     e.target.value = "";
     if (!files.length) return;
+    const to = folder;
     setBusy(files.length);
     let ok = 0;
+    const failedNames = [];
     for (const f of files) {
-      try { await api.uploadFile(job.id, s.me.id, f, { folder, task_id: folder === "photos" ? uploadTask : null }); ok++; }
-      catch (err) { toast(friendlyErr(err), "error"); }
+      try { await api.uploadFile(job.id, s.me.id, f, { folder: to, task_id: to === "photos" ? uploadTask : null }); ok++; }
+      catch (err) { failedNames.push(f.name || "file"); toast(friendlyErr(err), "error"); }
       setBusy((b) => b - 1);
     }
-    if (ok) toast(`${ok === 1 ? "1 file" : ok + " files"} added to ${FOLDERS[folder].label}`);
+    if (ok) toast(`${ok === 1 ? "1 file" : ok + " files"} saved to ${FOLDERS[to].label}`);
+    if (failedNames.length) toast(`${failedNames.length} didn't save: ${failedNames.slice(0, 3).join(", ")}${failedNames.length > 3 ? "…" : ""}. Please add ${failedNames.length === 1 ? "it" : "them"} again.`, "error");
+    setFolder(to);
     reloadDetail();
   }
   const friendlyErr = (err) => (/row-level security|permission/i.test(err?.message || "") ? "Only bosses can add files to this folder." : err?.message || "Upload failed");
   const move = (f, to) => act(() => api.update("photos", { id: f.id }, { folder: to }), `Moved to ${FOLDERS[to].label}`).then(() => { setMenu(null); setView(null); reloadDetail(); });
 
   return html`<div>
+    ${detail.failed && html`<${LoadProblem} retry=${reloadDetail} />`}
     <div class="folders">${Object.entries(FOLDERS).map(([k, v]) => html`<button key=${k} class="folder ${folder === k ? "on" : ""}" onClick=${() => { setFolder(k); setTaskFilter(""); }}>
-      <span class="folder-ic">${I.folder}</span><strong>${v.label}</strong><span class="small muted">${((n) => `${n} ${n === 1 ? "file" : "files"}`)(all.filter((f) => f.folder === k).length)}</span></button>`)}</div>
+      <span class="folder-ic">${I.folder}</span><strong>${v.label}</strong><span class="small muted">${detail.filesLoaded ? ((n) => `${n} ${n === 1 ? "file" : "files"}`)(all.filter((f) => f.folder === k).length) : "…"}</span></button>`)}</div>
 
     <div class="row spread" style="margin:4px 0 12px"><div class="grow"><h2>${FOLDERS[folder].label}</h2><div class="small muted">${FOLDERS[folder].desc}</div></div></div>
 
@@ -395,6 +431,7 @@ function FilesTab({ job, detail, urls, reloadDetail }) {
           <option value="">No task (general job photo)</option>
           ${jobTasks.map((t) => html`<option key=${t.id} value=${t.id}>Task: ${t.title}</option>`)}</select>`}
         <button class="btn block" disabled=${busy > 0} onClick=${() => input.current.click()}>${busy ? `Uploading ${busy}…` : html`${I.plus} Add ${folder === "photos" ? "photos" : "PDFs or photos"}`}</button>
+        ${busy > 0 && html`<p class="small muted" style="margin:6px 0 0">Keep ICR open until this finishes.</p>`}
         <input ref=${input} type="file" accept=${folder === "photos" ? "image/*,application/pdf" : "application/pdf,image/*"} multiple class="hidden" onChange=${upload} />
       </div>`
       : html`<p class="small muted" style="margin:0 0 12px">Only bosses can add files to ${FOLDERS[folder].label}. Everyone on the team can view them.</p>`}
@@ -413,7 +450,7 @@ function FilesTab({ job, detail, urls, reloadDetail }) {
 
     ${pics.length > 0 && html`<div class="photo-grid">${pics.map((f) => html`<button key=${f.id} onClick=${() => setView(f)}><img src=${urls[f.path]} alt=${f.caption || "Job photo"} loading="lazy" /></button>`)}</div>`}
 
-    ${!shown.length && detail.loaded && html`<${Empty} icon=${I.folder} title=${`${FOLDERS[folder].label} is empty`}
+    ${!shown.length && detail.filesLoaded && html`<${Empty} icon=${I.folder} title=${`${FOLDERS[folder].label} is empty`}
       text=${folder === "photos" ? "Take progress photos so the office can see the work without driving out." : canUpload ? "Add PDFs or photos with the button above." : "Nothing has been added yet."} />`}
 
     ${view && html`<div class="viewer" role="dialog" aria-label="Photo">
@@ -433,8 +470,21 @@ function FilesTab({ job, detail, urls, reloadDetail }) {
       <button class="btn block danger" onClick=${() => setConfirmDel(menu)}>${I.trash} Delete</button>
     </${Sheet}>`}
 
-    ${confirmDel && html`<${Confirm} title="Delete this file?" text="This removes it for everyone." onClose=${() => setConfirmDel(null)}
-      onOk=${async () => { if (await act(() => api.deletePhoto(confirmDel), "Deleted")) { setMenu(null); setView(null); reloadDetail(); } }} />`}
+    ${boss && detail.trash.length > 0 && html`<details class="trash">
+      <summary>Recently deleted (${detail.trash.length})</summary>
+      <p class="small muted">Deleted files stay here until a boss removes them for good.</p>
+      <div class="list">${detail.trash.map((f) => html`<div class="li" key=${f.id}>
+        <span class="grow" style="min-width:0"><strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${f.file_name || (isPdfRow(f) ? "Document.pdf" : "Photo")}</strong>
+          <span class="small">${FOLDERS[f.folder || "photos"]?.label} · deleted ${fmtDate(f.deleted_at)}${f.deleted_by ? " by " + firstName(person(f.deleted_by)) : ""}</span></span>
+        <button class="btn ghost" onClick=${() => act(() => api.restorePhoto(f), "Restored").then(reloadDetail)}>Restore</button>
+        <button class="icon-btn" aria-label="Delete for good" onClick=${() => setConfirmPurge(f)}>${I.trash}</button>
+      </div>`)}</div>
+    </details>`}
+
+    ${confirmDel && html`<${Confirm} title="Delete this file?" text=${boss ? "It moves to Recently deleted at the bottom of Files, where you can restore it." : "It moves to Recently deleted. A boss can restore it."} onClose=${() => setConfirmDel(null)}
+      onOk=${async () => { if (await act(() => api.deletePhoto(confirmDel, s.me.id), "Moved to Recently deleted")) { setMenu(null); setView(null); reloadDetail(); } }} />`}
+    ${confirmPurge && html`<${Confirm} title="Delete for good?" text="This can't be undone." onClose=${() => setConfirmPurge(null)}
+      onOk=${async () => { if (await act(() => api.purgePhoto(confirmPurge), "Deleted for good")) { setConfirmPurge(null); reloadDetail(); } }} />`}
   </div>`;
 }
 
