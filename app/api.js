@@ -1,6 +1,7 @@
 // Data layer. Talks to Supabase when configured, otherwise runs a local
 // demo database stored on this device so the app can be tried instantly.
 import { CONFIG } from "./config.js";
+import * as OFF from "./offline.js";
 
 export const DEMO = !CONFIG.SUPABASE_URL;
 let sb = null;
@@ -13,7 +14,15 @@ const uuid = () =>
 
 export async function initApi() {
   if (DEMO) { demoEnsureSeed(); return; }
-  const { createClient } = await import("https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm");
+  // supabase-js is hosted inside the app (vendor/), pinned to one checked version, so no outside
+  // site can change the code that handles sign-in, and the app can start with no signal.
+  if (!window.supabase) await new Promise((res, rej) => {
+    const el = document.createElement("script");
+    el.src = "vendor/supabase-2.120.0.js";
+    el.onload = res; el.onerror = () => rej(new Error("Couldn't load the app. Check your signal and reopen ICR."));
+    document.head.appendChild(el);
+  });
+  const { createClient } = window.supabase;
   sb = createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY, {
     auth: { persistSession: true, autoRefreshToken: true },
   });
@@ -56,6 +65,9 @@ export const auth = {
     if (error) throw error;
   },
   async signOut() {
+    const waiting = await OFF.refreshCount();
+    if (waiting) throw new Error(`${waiting} ${waiting === 1 ? "change is" : "changes are"} still waiting to sync. Get signal first, then sign out.`);
+    await OFF.clearAll(); // don't leave job info on a shared phone
     if (DEMO) { demoSet("session", null); return; }
     await sb.auth.signOut();
   },
@@ -68,7 +80,7 @@ export const auth = {
 
 // ------------------------------------------------------------- generic CRUD
 // filters: { eq:{col:val}, in:{col:[...]}, gte:{col:val}, lte:{col:val}, isNull:[col], order:[col, asc] }
-export async function list(table, f = {}) {
+async function rawList(table, f) {
   if (DEMO) return demoList(table, f);
   let q = sb.from(table).select("*");
   for (const [k, v] of Object.entries(f.eq || {})) q = q.eq(k, v);
@@ -82,16 +94,13 @@ export async function list(table, f = {}) {
   if (error) throw error;
   return data;
 }
-
-export async function insert(table, rows) {
-  const arr = Array.isArray(rows) ? rows : [rows];
+async function rawInsert(table, arr) {
   if (DEMO) return demoInsert(table, arr);
   const { data, error } = await sb.from(table).insert(arr).select();
   if (error) throw error;
   return data;
 }
-
-export async function update(table, match, patch) {
+async function rawUpdate(table, match, patch) {
   if (DEMO) return demoUpdate(table, match, patch);
   let q = sb.from(table).update(patch);
   for (const [k, v] of Object.entries(match)) q = q.eq(k, v);
@@ -99,13 +108,112 @@ export async function update(table, match, patch) {
   if (error) throw error;
   return data;
 }
-
-export async function remove(table, match) {
+async function rawRemove(table, match) {
   if (DEMO) return demoRemove(table, match);
   let q = sb.from(table).delete();
   for (const [k, v] of Object.entries(match)) q = q.eq(k, v);
   const { error } = await q;
   if (error) throw error;
+}
+
+// ------------------------------------------------------------- offline mode
+// Field work that can be done with no signal; it's saved on the phone and sent when back online.
+const OFFLINE_TABLES = new Set(["notes", "time_logs", "tasks", "task_assignments", "photos", "messages"]);
+const OFFLINE_MSG = "You're offline. This needs signal. Try again when you're back online.";
+const canQueue = (table) => OFFLINE_TABLES.has(table);
+const mustQueue = (table) => canQueue(table) && (OFF.isOffline() || OFF.hasPending());
+
+async function cachedList(table, f, key) {
+  const rows = await OFF.loadList(key, f);
+  const ops = await OFF.outbox();
+  if (rows === undefined && !ops.some((o) => o.table === table)) throw new Error("You're offline and this hasn't been opened on this phone yet.");
+  return OFF.applyOutbox(table, f, rows || [], ops);
+}
+async function queueInsert(table, arr) {
+  const now = new Date().toISOString();
+  // Times the server would normally fill in are recorded now, when the person actually tapped.
+  const extra = table === "time_logs" ? { arrived_at: now } : {};
+  const rows = arr.map((r) => ({ id: uuid(), created_at: now, ...extra, ...r }));
+  await OFF.enqueue({ kind: "insert", table, rows });
+  return rows;
+}
+// Does one waiting change for real (used when the phone is back online).
+async function runOp(op) {
+  if (op.kind === "insert") {
+    try { await rawInsert(op.table, op.rows); }
+    catch (e) { if (!/duplicate key|already exists/i.test(e?.message || "")) throw e; } // it already got through
+  } else if (op.kind === "update") await rawUpdate(op.table, op.match, op.patch);
+  else if (op.kind === "remove") await rawRemove(op.table, op.match);
+  else if (op.kind === "upload") {
+    const row = op.rows[0];
+    if (!DEMO) {
+      const blob = await OFF.getBlob(op.path);
+      if (!blob) throw new Error(`“${row.file_name}” was lost before it could upload.`);
+      const { error } = await sb.storage.from("job-photos").upload(op.path, blob, { contentType: row.mime });
+      if (error && !/already exists|duplicate/i.test(error.message || "")) throw error;
+    }
+    try { await rawInsert("photos", [row]); }
+    catch (e) { if (!/duplicate key|already exists/i.test(e?.message || "")) throw e; }
+  }
+}
+let syncStarted = false;
+// Sends waiting changes when the phone is back online (and every 20 s while any are waiting).
+export function startSync(onSynced, onFailed) {
+  if (syncStarted) return;
+  syncStarted = true;
+  const go = async () => {
+    await OFF.flush(runOp);
+    const failed = OFF.takeFailures();
+    if (failed.length && onFailed) onFailed(failed);
+  };
+  window.addEventListener("icr-sync", (e) => { if (e.detail?.sent > 0 && onSynced) onSynced(); });
+  window.addEventListener("online", go);
+  document.addEventListener("visibilitychange", () => document.visibilityState === "visible" && go());
+  setInterval(() => OFF.hasPending() && go(), 20000);
+  OFF.refreshCount().then(go);
+}
+export const syncNow = () => OFF.flush(runOp);
+export const syncState = OFF.syncState;
+const needOnline = () => { if (OFF.isOffline()) throw new Error(OFFLINE_MSG); };
+
+// ------------------------------------------------------------- generic CRUD
+// filters: { eq:{col:val}, in:{col:[...]}, gte:{col:val}, lte:{col:val}, isNull:[col], order:[col, asc] }
+// Every list is saved on the phone; with no signal the saved copy is shown (plus waiting changes).
+export async function list(table, f = {}) {
+  const key = OFF.listKey(table, f);
+  if (OFF.isOffline()) return cachedList(table, f, key);
+  try {
+    const data = await rawList(table, f);
+    OFF.saveList(key, data);
+    return OFF.hasPending() ? OFF.applyOutbox(table, f, data, await OFF.outbox()) : data;
+  } catch (e) {
+    if (OFF.isNetworkError(e)) return cachedList(table, f, key);
+    throw e;
+  }
+}
+
+export async function insert(table, rows) {
+  const arr = Array.isArray(rows) ? rows : [rows];
+  if (mustQueue(table)) return queueInsert(table, arr);
+  if (OFF.isOffline()) throw new Error(OFFLINE_MSG);
+  try { return await rawInsert(table, arr); }
+  catch (e) { if (canQueue(table) && OFF.isNetworkError(e)) return queueInsert(table, arr); throw e; }
+}
+
+export async function update(table, match, patch) {
+  const queue = async () => { await OFF.enqueue({ kind: "update", table, match, patch }); return [{ ...match, ...patch }]; };
+  if (mustQueue(table)) return queue();
+  if (OFF.isOffline()) throw new Error(OFFLINE_MSG);
+  try { return await rawUpdate(table, match, patch); }
+  catch (e) { if (canQueue(table) && OFF.isNetworkError(e)) return queue(); throw e; }
+}
+
+export async function remove(table, match) {
+  const queue = () => OFF.enqueue({ kind: "remove", table, match });
+  if (mustQueue(table)) return queue();
+  if (OFF.isOffline()) throw new Error(OFFLINE_MSG);
+  try { return await rawRemove(table, match); }
+  catch (e) { if (canQueue(table) && OFF.isNetworkError(e)) return queue(); throw e; }
 }
 
 // ---------------------------------------------------------------- photos
@@ -136,14 +244,22 @@ export async function uploadFile(jobId, userId, file, { folder = "photos", capti
   if (DEMO) {
     if (pdf && blob.size > 3 * 1024 * 1024) throw new Error("Demo mode only keeps PDFs under 3 MB.");
     const dataUrl = await new Promise((res) => { const r = new FileReader(); r.onload = () => res(r.result); r.readAsDataURL(blob); });
+    if (OFF.isOffline() || OFF.hasPending()) return queueUpload(dataUrl, blob, { ...meta, path: dataUrl });
     return demoInsert("photos", [{ ...meta, path: dataUrl }]);
   }
   const path = `${userId}/${jobId}/${folder}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${pdf ? "pdf" : "jpg"}`;
+  // No signal: keep the file on the phone and upload it automatically when back online.
+  if (OFF.isOffline() || OFF.hasPending()) return queueUpload(path, blob, { ...meta, path });
   // Upload the file itself (retry a couple of times on a weak signal).
-  await retry(async () => {
-    const { error } = await sb.storage.from("job-photos").upload(path, blob, { contentType: mime });
-    if (error && !/already exists|duplicate/i.test(error.message || "")) throw error;
-  });
+  try {
+    await retry(async () => {
+      const { error } = await sb.storage.from("job-photos").upload(path, blob, { contentType: mime });
+      if (error && !/already exists|duplicate/i.test(error.message || "")) throw error;
+    });
+  } catch (e) {
+    if (OFF.isNetworkError(e)) return queueUpload(path, blob, { ...meta, path });
+    throw e;
+  }
   // Save its record. If that can't be saved, the file would be invisible, so retry,
   // and only then clean up and report a clear error instead of a "silent" upload.
   try {
@@ -156,6 +272,13 @@ export async function uploadFile(jobId, userId, file, { folder = "photos", capti
   }
 }
 
+async function queueUpload(path, blob, row) {
+  const full = { id: uuid(), created_at: new Date().toISOString(), ...row };
+  await OFF.saveBlob(path, blob);
+  await OFF.enqueue({ kind: "upload", table: "photos", path, rows: [full] });
+  return [full];
+}
+
 // Retries a network step that failed for a temporary reason (weak signal, app just woke up).
 const PERMANENT = /row-level security|permission|violates|invalid input|not found|too large|exceeded/i;
 export async function retry(fn, tries = 3) {
@@ -164,7 +287,7 @@ export async function retry(fn, tries = 3) {
     try { return await fn(); }
     catch (e) {
       last = e;
-      if (PERMANENT.test(e?.message || "")) throw e;
+      if (PERMANENT.test(e?.message || "") || OFF.isOffline()) throw e;
       if (sb) await sb.auth.getSession().catch(() => {}); // refreshes an expired sign-in
       await new Promise((r) => setTimeout(r, 700 * (i + 1) * (i + 1)));
     }
@@ -176,10 +299,18 @@ export const uploadPhoto = (jobId, userId, file, caption) => uploadFile(jobId, u
 const urlCache = new Map();
 export async function photoUrls(paths) {
   if (DEMO) return Object.fromEntries(paths.map((p) => [p, p]));
+  // Files still waiting to upload are shown from the phone itself.
+  for (const p of paths) {
+    if (urlCache.has(p)) continue;
+    const blob = await OFF.getBlob(p);
+    if (blob) urlCache.set(p, URL.createObjectURL(blob));
+  }
   const need = paths.filter((p) => !urlCache.has(p));
-  if (need.length) {
-    const { data } = await sb.storage.from("job-photos").createSignedUrls(need, 60 * 60 * 6);
-    (data || []).forEach((d) => d.signedUrl && urlCache.set(d.path, d.signedUrl));
+  if (need.length && !OFF.isOffline()) {
+    try {
+      const { data } = await sb.storage.from("job-photos").createSignedUrls(need, 60 * 60 * 6);
+      (data || []).forEach((d) => d.signedUrl && urlCache.set(d.path, d.signedUrl));
+    } catch (_) { /* no signal: show what we have */ }
   }
   return Object.fromEntries(paths.map((p) => [p, urlCache.get(p)]));
 }
@@ -203,6 +334,7 @@ export async function purgePhoto(photo) {
 
 // ---------------------------------------------------------- estimates
 export async function uploadEstimateFile(userId, file) {
+  needOnline();
   const pdf = isPdf(file);
   if (!pdf && !isImage(file)) throw new Error(`“${file.name}” isn't a PDF or photo.`);
   if (file.size > MAX_PDF_MB * 1024 * 1024) throw new Error(`“${file.name}” is over ${MAX_PDF_MB} MB.`);
@@ -219,6 +351,7 @@ export async function uploadEstimateFile(userId, file) {
 }
 
 export async function approveEstimate(id, me) {
+  needOnline();
   if (DEMO) return demoApproveEstimate(id, me);
   const { data, error } = await sb.rpc("approve_estimate", { estimate_id: id });
   if (error) throw error;
@@ -226,6 +359,7 @@ export async function approveEstimate(id, me) {
 }
 
 export async function addEstimateVersion(estimateId, me, { file_path = null, file_name = null, amount = null, note = null }) {
+  needOnline();
   if (DEMO) return demoAddEstimateVersion(estimateId, me, { file_path, file_name, amount, note });
   const { data, error } = await sb.rpc("add_estimate_version", {
     estimate_id: estimateId, p_file_path: file_path, p_file_name: file_name, p_amount: amount, p_note: note,
@@ -236,6 +370,7 @@ export async function addEstimateVersion(estimateId, me, { file_path = null, fil
 
 // ---------------------------------------------------------- profile photos
 export async function uploadAvatar(userId, file) {
+  needOnline();
   if (!isImage(file)) throw new Error("Pick a photo.");
   // square-crop to 320px
   const bitmap = await createImageBitmap(file).catch(() => null);
@@ -275,6 +410,7 @@ export function subscribeMessages(onChange) {
 
 // ---------------------------------------------------------- notifications
 export async function sendPush({ title, body, target, job_id, user_ids }, me, everyoneIds) {
+  needOnline();
   if (DEMO) {
     let recipients = everyoneIds;
     if (target === "users") recipients = user_ids;
@@ -487,12 +623,12 @@ function demoEnsureSeed() {
 
   const T = (job_id, title, priority, status, extra = {}) => ({ id: uuid(), job_id, title, priority, status, description: "", due_date: null, sort_order: Math.random(), completed_at: status === "done" ? ts(-2, 15) : null, created_by: P.boss, created_at: ts(-6, 9), ...extra });
   const tasks = [
-    T(J.kitchen, "Demo old cabinets & counters", 1, "done"),
-    T(J.kitchen, "Haul debris to dump", 2, "done"),
-    T(J.kitchen, "Run new plumbing for sink island", 1, "in_progress", { due_date: d(1) }),
-    T(J.kitchen, "Install base cabinets", 1, "todo", { due_date: d(4) }),
-    T(J.kitchen, "Install upper cabinets", 2, "todo", { due_date: d(6) }),
-    T(J.kitchen, "Template for quartz counters", 2, "todo"),
+    T(J.kitchen, "Demo old cabinets & counters", 1, "done", { start_date: d(-9), due_date: d(-6) }),
+    T(J.kitchen, "Haul debris to dump", 2, "done", { start_date: d(-6), due_date: d(-5) }),
+    T(J.kitchen, "Run new plumbing for sink island", 1, "in_progress", { start_date: d(-4), due_date: d(1) }),
+    T(J.kitchen, "Install base cabinets", 1, "todo", { start_date: d(2), due_date: d(4) }),
+    T(J.kitchen, "Install upper cabinets", 2, "todo", { start_date: d(4), due_date: d(6) }),
+    T(J.kitchen, "Template for quartz counters", 2, "todo", { start_date: d(7), due_date: d(8) }),
     T(J.kitchen, "Tile backsplash", 3, "todo"),
     T(J.deck, "Set footings & posts", 1, "done"),
     T(J.deck, "Frame joists & beams", 1, "in_progress", { due_date: d(1) }),

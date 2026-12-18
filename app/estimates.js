@@ -5,6 +5,7 @@ import {
   useStore, act, toast, isBoss, person, jobById, go, fmtDate, fmtTime, ago, firstName,
   I, Avatar, Sheet, Field, Empty, Confirm,
 } from "./lib.js";
+import { MoneyPanel } from "./lineitems.js";
 
 export const EST_STATUS = {
   pending: { label: "Waiting on approval", short: "Waiting", cls: "es-pending" },
@@ -165,7 +166,8 @@ function EstimateSheet({ est, versions = [], notes = [], onClose, onSaved }) {
           <a class="grow" href=${fileUrl || "#"} target="_blank" rel="noopener" style="color:inherit;text-decoration:none;min-width:0"><strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${f.file_name || "Estimate.pdf"}</strong><span class="small">Tap to open</span></a>
           <button class="btn sm ghost" disabled=${busy} onClick=${() => input.current.click()}>Replace</button></div>`
         : html`<button class="btn block soft" disabled=${busy} onClick=${() => input.current.click()}>${busy ? "Uploading…" : html`${I.plus} Upload PDF`}</button>`}
-    </${Field}>` : html`<${VersionsPanel} est=${est} versions=${versions} onChanged=${onSaved} />`}
+    </${Field}>` : html`<${VersionsPanel} est=${est} versions=${versions} onChanged=${onSaved} />
+      <${MoneyPanel} est=${est} onChanged=${onSaved} />`}
     <${Field} label="Job name"><input type="text" value=${f.title} onInput=${(e) => set("title", e.target.value)} placeholder="e.g. Johnson Deck Build" /></${Field}>
     <div class="two">
       <${Field} label="Estimate #"><input type="text" value=${f.number} onInput=${(e) => set("number", e.target.value)} /></${Field}>

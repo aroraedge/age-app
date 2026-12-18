@@ -25,11 +25,42 @@ async function boot() {
     if (s && changed) { setS({ ready: false }); await loadAll(); }
     if (!s) setS({ me: null, ready: true });
   });
+  // Offline mode: send changes saved on the phone as soon as there's signal again.
+  api.startSync(() => S.me && loadAll().catch(() => {}), (failed) =>
+    toast(`${failed.length} offline ${failed.length === 1 ? "change" : "changes"} couldn't be saved: ${failed[0].message}`, "error"));
+  window.addEventListener("online", () => S.me && loadAll().catch(() => {}));
   // keep data fresh
   document.addEventListener("visibilitychange", () => document.visibilityState === "visible" && S.me && loadAll());
   setInterval(() => document.visibilityState === "visible" && S.me?.status === "active" && loadAll(), 60000);
   // Demo previews skip the service worker; the live app needs it for install + push.
   if ("serviceWorker" in navigator && !api.DEMO) navigator.serviceWorker.register("./sw.js").catch(() => {});
+}
+
+// Offline / syncing status (bottom left, above the menu). Hidden when online with nothing waiting.
+function SyncPill() {
+  const [st, setSt] = useState(api.syncState());
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    const on = (e) => setSt({ ...api.syncState(), ...(e.detail || {}) });
+    const net = () => setSt(api.syncState());
+    window.addEventListener("icr-sync", on); window.addEventListener("online", net); window.addEventListener("offline", net);
+    return () => { window.removeEventListener("icr-sync", on); window.removeEventListener("online", net); window.removeEventListener("offline", net); };
+  }, []);
+  if (st.online && !st.pending && !st.syncing) return null;
+  const n = st.pending;
+  const label = !st.online ? `Offline${n ? ` · ${n} waiting` : ""}` : st.syncing ? `Syncing ${n}…` : `${n} waiting to sync`;
+  return html`<div class="sync-pill ${st.online ? "" : "off"}">
+    <button onClick=${() => setOpen(!open)} aria-expanded=${open}><span class="dot"></span>${label}</button>
+    ${open && html`<div class="sync-pop" role="dialog">
+      ${!st.online ? html`<strong>No signal</strong><p>You can keep working. Notes, clock-ins, task updates and photos are saved on this phone and sent automatically when you're back online.</p>`
+        : html`<strong>${n} ${n === 1 ? "change" : "changes"} waiting</strong><p>Sending now. Keep ICR open for a moment.</p>`}
+      ${!st.online && html`<p class="small">Estimates, approvals and sending notifications need signal.</p>`}
+      <div class="row" style="gap:8px">
+        ${st.online && n > 0 && html`<button class="btn" onClick=${() => api.syncNow()}>Sync now</button>`}
+        <button class="btn ghost" onClick=${() => setOpen(false)}>OK</button>
+      </div>
+    </div>`}
+  </div>`;
 }
 
 // ---------------------------------------------------------------- root
@@ -157,6 +188,7 @@ function Shell() {
     <nav class="bottomnav"><div class="bottomnav-inner">
       ${tabs.map(([href, label, icon, on, badge]) => html`<a key=${href} href=${"#" + href} class=${on ? "on" : ""}><span class="nav-ic">${icon}${badge > 0 && html`<span class="badge">${badge > 9 ? "9+" : badge}</span>`}</span><span>${label}</span></a>`)}
     </div></nav>
+    <${SyncPill} />
     ${s.toast && html`<div class="toast ${s.toast.kind}">${s.toast.text}</div>`}
   </div>`;
 }

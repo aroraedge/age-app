@@ -7,6 +7,7 @@ import {
   STATUS, PRIORITY, TASK_STATUS, I, Avatar, AvatarStack, Sheet, Field, PeoplePicker, Empty, Confirm,
 } from "./lib.js";
 import { ComposeSheet } from "./screens.js";
+import { GanttView } from "./gantt.js";
 
 const TABS = [["timeline", "Timeline"], ["tasks", "Tasks"], ["location", "Location"], ["files", "Files"], ["crew", "Crew & Time"]];
 
@@ -148,13 +149,13 @@ function TimelineTab({ job, detail, urls, reloadDetail }) {
     const t = today();
     if (job.start_date) ev.push({ ts: job.start_date + "T00:00:01", day: job.start_date, kind: "mile", text: job.start_date > t ? "Job is scheduled to start" : "Job started", icon: I.flag });
     if (job.end_date) ev.push({ ts: job.end_date + "T23:59:59", day: job.end_date, kind: "mile", text: job.status === "done" ? "Job finished" : job.end_date >= t ? "Scheduled to finish" : "Was due to finish", icon: I.flag });
-    detail.notes.forEach((n) => ev.push({ ts: n.created_at, kind: "note", who: n.user_id, text: n.body, icon: I.note, note: n }));
+    detail.notes.forEach((n) => ev.push({ ts: n.created_at, kind: "note", who: n.user_id, text: n.body, icon: I.note, note: n, pending: n._pending }));
     detail.photos.forEach((p) => {
       const pdf = (p.mime || "").includes("pdf");
       const where = FOLDERS[p.folder || "photos"]?.label || "Photos";
       ev.push({ ts: p.created_at, kind: "photo", who: p.user_id, icon: pdf ? I.note : I.camera,
         text: pdf ? `Added “${p.file_name || "document"}” to ${where}` : p.caption || (p.folder && p.folder !== "photos" ? `Added a photo to ${where}` : "Added a photo"),
-        img: pdf ? null : urls[p.path] });
+        img: pdf ? null : urls[p.path], pending: p._pending });
     });
     detail.logs.forEach((l) => {
       ev.push({ ts: l.arrived_at, kind: "in", who: l.user_id, text: "Arrived on site", icon: I.pin });
@@ -185,7 +186,8 @@ function TimelineTab({ job, detail, urls, reloadDetail }) {
             <div class="feed-body">
               ${e.kind === "mile" ? html`<strong>${e.text}</strong>` : html`<div><span class="who">${person(e.who)?.full_name || "Crew"}</span><span class="when">${fmtTime(e.ts)}</span>
                 ${canDel && html`<button class="icon-btn" style="width:30px;height:30px;float:right" onClick=${() => setDel(e.note)} aria-label="Delete note">${I.trash}</button>`}</div>
-                <div class="txt">${e.text}</div>${e.img && html`<img src=${e.img} alt="" loading="lazy" />`}`}
+                <div class="txt">${e.text}</div>${e.img && html`<img src=${e.img} alt="" loading="lazy" />`}
+                ${e.pending && html`<div class="waiting">Waiting to sync</div>`}`}
             </div>
           </div>
         </div>`;
@@ -207,6 +209,8 @@ function TasksTab({ job }) {
   const [title, setTitle] = useState("");
   const [open, setOpen] = useState(null);
   const [onlyMine, setOnlyMine] = useState(!boss);
+  const [view, setView] = useState(() => { try { return localStorage.getItem("taskView") || "list"; } catch (_) { return "list"; } });
+  const pickView = (v) => { setView(v); try { localStorage.setItem("taskView", v); } catch (_) { /* ignore */ } };
 
   let tasks = tasksOf(job.id);
   if (onlyMine && !boss) tasks = tasks.filter((t) => assigneesOf(t.id).includes(s.me.id));
@@ -220,7 +224,15 @@ function TasksTab({ job }) {
     if (ok) setTitle("");
   }
 
+  const viewSwitch = html`<div class="seg task-view" role="group" aria-label="Task view">
+      <button class=${view === "list" ? "on" : ""} onClick=${() => pickView("list")}>${I.check} List</button>
+      <button class=${view === "gantt" ? "on" : ""} onClick=${() => pickView("gantt")}>${I.calendar} Gantt</button>
+    </div>`;
+  if (view === "gantt") return html`<div>${viewSwitch}<${GanttView} job=${job} onOpenTask=${(t) => setOpen(t)} />
+    ${open && html`<${TaskSheet} task=${open} onClose=${() => setOpen(null)} />`}</div>`;
+
   return html`<div>
+    ${viewSwitch}
     ${boss && html`<form class="addline" onSubmit=${add}>
       <input type="text" placeholder="Add a task (e.g. Frame north wall)" value=${title} onInput=${(e) => setTitle(e.target.value)} />
       <button class="btn" aria-label="Add task">${I.plus}</button>
@@ -268,7 +280,7 @@ export function TaskSheet({ task, jobId, onClose }) {
   const isNew = !task;
   const [f, setF] = useState(() => ({
     title: task?.title || "", description: task?.description || "", priority: task?.priority || 2, status: task?.status || "todo",
-    due_date: task?.due_date || "", job_id: task?.job_id || jobId || s.jobs.find((j) => j.status !== "done")?.id || "",
+    due_date: task?.due_date || "", start_date: task?.start_date || "", job_id: task?.job_id || jobId || s.jobs.find((j) => j.status !== "done")?.id || "",
     who: task ? assigneesOf(task.id) : [],
   }));
   const [confirmDel, setConfirmDel] = useState(false);
@@ -284,6 +296,9 @@ export function TaskSheet({ task, jobId, onClose }) {
         return;
       }
       const row = { title: f.title.trim(), description: f.description, priority: Number(f.priority), status: f.status, due_date: f.due_date || null, job_id: f.job_id };
+      // Start date (for the Gantt chart). Only sent when used, so it still saves before database update 08.
+      if (f.start_date || (task && "start_date" in task)) row.start_date = f.start_date || null;
+      if (row.start_date && row.due_date && row.start_date > row.due_date) throw new Error("The start date is after the due date.");
       let id = task?.id;
       if (isNew) id = (await api.insert("tasks", { ...row, sort_order: Date.now(), created_by: s.me.id }))[0].id;
       else await api.update("tasks", { id }, row);
@@ -330,7 +345,10 @@ export function TaskSheet({ task, jobId, onClose }) {
       ${s.jobs.filter((j) => j.status !== "done" || j.id === f.job_id).map((j) => html`<option key=${j.id} value=${j.id}>${j.title}</option>`)}</select></${Field}>`}
     <${Field} label="Priority"><div class="seg">${[1, 2, 3].map((p) => html`<button type="button" class=${f.priority === p ? "on" : ""} onClick=${() => set("priority", p)}>${PRIORITY[p].label}</button>`)}</div></${Field}>
     <${Field} label="Status"><div class="seg">${Object.entries(TASK_STATUS).map(([k, l]) => html`<button type="button" class=${f.status === k ? "on" : ""} onClick=${() => set("status", k)}>${l}</button>`)}</div></${Field}>
-    <${Field} label="Due date (optional)"><input type="date" value=${f.due_date} onInput=${(e) => set("due_date", e.target.value)} /></${Field}>
+    <div class="gantt-dates">
+      <${Field} label="Start date (optional)"><input type="date" value=${f.start_date} onInput=${(e) => set("start_date", e.target.value)} /></${Field}>
+      <${Field} label="Due date (optional)"><input type="date" value=${f.due_date} min=${f.start_date || undefined} onInput=${(e) => set("due_date", e.target.value)} /></${Field}>
+    </div>
     <${Field} label="Details (optional)"><textarea rows="3" value=${f.description} onInput=${(e) => set("description", e.target.value)} placeholder="Materials, measurements, notes…"></textarea></${Field}>
     <${Field} label="Assign to"><${PeoplePicker} value=${f.who} onChange=${(v) => set("who", v)} people=${people} /></${Field}>
     ${confirmDel && html`<${Confirm} title="Delete this task?" text=${`“${task.title}” will be removed for everyone.`} onClose=${() => setConfirmDel(false)}
@@ -448,7 +466,7 @@ function FilesTab({ job, detail, urls, reloadDetail }) {
       ${canChange(f) && html`<button class="icon-btn" aria-label="File options" onClick=${() => setMenu(f)}>${I.dots}</button>`}
     </div>`)}</div>`}
 
-    ${pics.length > 0 && html`<div class="photo-grid">${pics.map((f) => html`<button key=${f.id} onClick=${() => setView(f)}><img src=${urls[f.path]} alt=${f.caption || "Job photo"} loading="lazy" /></button>`)}</div>`}
+    ${pics.length > 0 && html`<div class="photo-grid">${pics.map((f) => html`<button key=${f.id} class=${f._pending ? "pending" : ""} onClick=${() => setView(f)}><img src=${urls[f.path]} alt=${f.caption || "Job photo"} loading="lazy" />${f._pending && html`<span class="waiting-badge">Waiting to upload</span>`}</button>`)}</div>`}
 
     ${!shown.length && detail.filesLoaded && html`<${Empty} icon=${I.folder} title=${`${FOLDERS[folder].label} is empty`}
       text=${folder === "photos" ? "Take progress photos so the office can see the work without driving out." : canUpload ? "Add PDFs or photos with the button above." : "Nothing has been added yet."} />`}
@@ -527,7 +545,8 @@ function CrewTab({ job, detail, reloadDetail }) {
     ${logs.length ? html`<div class="list">${logs.map((l) => html`<button class="li" key=${l.id} onClick=${() => (l.user_id === s.me.id || boss) && setEditLog(l)}>
       ${boss && html`<${Avatar} id=${l.user_id} size=${34} />`}
       <span class="grow"><strong>${boss ? firstName(person(l.user_id)) + " · " : ""}${fmtDate(l.arrived_at, { weekday: "short", month: "short", day: "numeric" })}</strong>
-        <span class="small">${fmtTime(l.arrived_at)} – ${l.departed_at ? fmtTime(l.departed_at) : "still on site"}</span></span>
+        <span class="small">${fmtTime(l.arrived_at)} – ${l.departed_at ? fmtTime(l.departed_at) : "still on site"}</span>
+        ${l.edited_at && html`<span class="small edited-flag" title="Typed in or changed by hand, not with I'm here / I'm leaving">Entered by hand· ${fmtDate(l.edited_at)}</span>`}</span>
       <strong>${hours(l.arrived_at, l.departed_at)}</strong></button>`)}</div>`
       : html`<p class="muted">No time logged yet. Use “I'm here” when you arrive, or add it by hand.</p>`}
 
