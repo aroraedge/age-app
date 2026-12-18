@@ -3,7 +3,34 @@
   publish = "app"
   command = ""
 
+# ---------------------------------------------------------------- security headers (every page)
+[[headers]]
+  for = "/*"
+  [headers.values]
+    # Only this site's own code may run. Data only goes to this app's Supabase project.
+    Content-Security-Policy = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https://qovctplnmangzdsszgwv.supabase.co; connect-src 'self' https://qovctplnmangzdsszgwv.supabase.co wss://qovctplnmangzdsszgwv.supabase.co; worker-src 'self' blob:; manifest-src 'self'; media-src 'self' blob:; object-src 'none'; frame-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests"
+    # Always use HTTPS for this site (1 year).
+    Strict-Transport-Security = "max-age=31536000; includeSubDomains"
+    # Can't be shown inside another website (stops click-jacking).
+    X-Frame-Options = "DENY"
+    # Browsers must not guess file types.
+    X-Content-Type-Options = "nosniff"
+    # Don't send job page addresses to other sites.
+    Referrer-Policy = "strict-origin-when-cross-origin"
+    # Only the phone features the app uses: location (I'm here) and camera/mic for photos and voice.
+    Permissions-Policy = "geolocation=(self), camera=(self), microphone=(self), payment=(), usb=(), bluetooth=(), serial=(), interest-cohort=()"
+    Cross-Origin-Opener-Policy = "same-origin"
+
+# The service worker and the app shell must always be checked for updates.
 [[headers]]
   for = "/sw.js"
+  [headers.values]
+    Cache-Control = "no-cache"
+[[headers]]
+  for = "/index.html"
+  [headers.values]
+    Cache-Control = "no-cache"
+[[headers]]
+  for = "/config.js"
   [headers.values]
     Cache-Control = "no-cache"
