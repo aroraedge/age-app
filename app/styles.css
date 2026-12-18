@@ -701,3 +701,31 @@ input[type=date], input[type=time], input[type=datetime-local] { min-width: 0; m
 .seg button { min-width: 0; line-height: 1.15; }
 @media (max-width: 370px) { .seg button { font-size: 13.5px; padding: 0 4px; } }
 .edited-flag { color: var(--accent-fg); font-weight: 700; }
+
+/* ---------- ETI (Estimated Line Items) tab ---------- */
+.eti { padding-bottom: 90px; }
+.eti-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 4px; }
+.eti-est + .eti-est { margin-top: 10px; }
+.eti-item { display: flex; align-items: center; gap: 10px; padding: 12px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; }
+.eti-item + .eti-item { margin-top: 8px; }
+.eti-item.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.eti-item.is-task { background: color-mix(in srgb, var(--surface) 86%, var(--line)); }
+.eti-check { width: 30px; height: 30px; border-radius: 9px; border: 2px solid var(--line); background: var(--surface); display: grid; place-items: center; flex: none; padding: 0; color: var(--accent-ink, #1a1400); }
+.eti-check.on { background: var(--accent); border-color: var(--accent); }
+.eti-check.done { background: var(--done); border-color: var(--done); color: #fff; }
+.eti-main { flex: 1; min-width: 0; background: none; border: 0; padding: 0; text-align: left; color: inherit; font: inherit; }
+.eti-name { font-weight: 650; display: block; overflow-wrap: anywhere; }
+.eti-desc { display: block; font-size: 13.5px; color: var(--muted); margin-top: 2px; overflow-wrap: anywhere; }
+.eti-sub { display: flex; flex-wrap: wrap; gap: 6px 10px; margin-top: 5px; font-size: 13px; color: var(--muted); }
+.eti-status { font-weight: 700; color: var(--ink); }
+.eti-status.st-done { color: var(--done); }
+.eti-warn { color: var(--danger); font-weight: 600; }
+.eti-one { flex: none; }
+.eti-link { margin-top: 16px; }
+.eti-link select { min-width: 0; }
+.eti-bar { position: fixed; left: 12px; right: 12px; bottom: calc(var(--nav-h) + env(safe-area-inset-bottom) + 12px); z-index: 30; display: flex; align-items: center; gap: 8px; padding: 10px 12px; background: var(--surface); border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 8px 30px rgba(0,0,0,.18); max-width: 720px; margin: 0 auto; }
+.eti-list { margin: 0; padding-left: 20px; }
+.eti-list li { margin: 2px 0; overflow-wrap: anywhere; }
+.eti-bar > .grow { white-space: nowrap; }
+.eti-bar .btn { white-space: nowrap; }
+@media (max-width: 430px) { .eti-bar .btn.ghost { display: none; } }

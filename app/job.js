@@ -8,8 +8,10 @@ import {
 } from "./lib.js";
 import { ComposeSheet } from "./screens.js";
 import { GanttView } from "./gantt.js";
+import { EtiTab } from "./eti.js";
 
-const TABS = [["timeline", "Timeline"], ["tasks", "Tasks"], ["location", "Location"], ["files", "Files"], ["crew", "Crew & Time"]];
+// ELI = Estimated Line Items (bosses only: it shows prices)
+const TABS = [["timeline", "Timeline"], ["tasks", "Tasks"], ["eli", "ELI", true], ["location", "Location"], ["files", "Files"], ["crew", "Crew & Time"]];
 
 export function JobPage({ id, tab }) {
   const s = useStore();
@@ -83,11 +85,12 @@ export function JobPage({ id, tab }) {
 
     <${ClockBar} job=${job} />
 
-    <nav class="tabs">${TABS.map(([k, label]) => html`<a key=${k} href=${`#/job/${id}/${k}`} class=${tab === k ? "on" : ""}>${label}</a>`)}</nav>
+    <nav class="tabs">${TABS.filter((t) => boss || !t[2]).map(([k, label]) => html`<a key=${k} href=${`#/job/${id}/${k}`} class=${tab === k ? "on" : ""}>${label}</a>`)}</nav>
 
     <main class="page">
       ${tab === "timeline" && html`<${TimelineTab} ...${ctx} />`}
       ${tab === "tasks" && html`<${TasksTab} ...${ctx} />`}
+      ${(tab === "eli" || tab === "eti") && html`<${EtiTab} job=${job} />`}
       ${tab === "location" && html`<${LocationTab} ...${ctx} />`}
       ${(tab === "files" || tab === "photos") && html`<${FilesTab} ...${ctx} />`}
       ${tab === "crew" && html`<${CrewTab} ...${ctx} />`}

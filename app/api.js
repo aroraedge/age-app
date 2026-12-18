@@ -488,7 +488,7 @@ function matches(row, f) {
 function demoList(table, f) {
   const db = demoDb();
   let rows = (db[table] || []).filter((r) => matches(r, f));
-  if (table === "estimates" || table === "estimate_versions" || table === "estimate_notes") {
+  if (table === "estimates" || table === "estimate_versions" || table === "estimate_notes" || table === "estimate_items" || table === "estimate_payments") {
     const me = db._session?.user_id;
     if (db.profiles.find((p) => p.id === me)?.role !== "boss") rows = [];
   }
@@ -712,6 +712,17 @@ function demoEnsureSeed() {
     { id: uuid(), estimate_id: lake.id, version: 1, file_path: null, file_name: null, amount: 18450, note: "Original", created_by: P.boss, created_at: ts(-9, 10) },
   ];
   lake.approved_version = 1;
+  // Demo line items on the approved deck estimate (shows in the deck job's ETI tab)
+  db.estimate_items = [
+    ["Footings & posts", "Dig and pour 9 footings, set 6x6 posts", 9, 145],
+    ["Framing: joists & beams", "Pressure-treated 2x10 joists 16\" o.c., doubled beam", 320, 6.5],
+    ["Composite decking", "Trex Enhance, Toasted Sand, hidden fasteners", 320, 18.75],
+    ["Stairs", "4-step stair with composite treads", 1, 1350],
+    ["Railing", "Aluminum rail with balusters", 48, 38],
+    ["Permit & inspections", "", 1, 615],
+  ].map(([name, description, qty, rate], i) => ({ id: uuid(), estimate_id: lake.id, sort_order: i + 1, name, description, qty, rate,
+    amount: Math.round(qty * rate * 100) / 100, source: "quickbooks", created_by: P.boss, created_at: ts(-9, 10) }));
+  db.estimate_payments = [];
   db.estimate_notes = [
     { id: uuid(), estimate_id: patel.id, user_id: P.boss2, body: "Client asked to price LVP in the dining room too — updated in V2.", created_at: ts(-1, 15, 5) },
     { id: uuid(), estimate_id: patel.id, user_id: P.boss, body: "Follow up Thursday if no answer.", created_at: ts(-1, 16, 40) },
