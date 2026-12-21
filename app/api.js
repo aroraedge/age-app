@@ -492,6 +492,9 @@ function demoList(table, f) {
     const me = db._session?.user_id;
     if (db.profiles.find((p) => p.id === me)?.role !== "boss") rows = [];
   }
+  if (table === "photos" && db.profiles.find((p) => p.id === db._session?.user_id)?.role !== "boss") {
+    rows = rows.filter((r) => r.folder !== "estimates"); // crew never see estimate files
+  }
   if (table === "events") {
     const me = db._session?.user_id;
     rows = rows.filter((e) => !e.private || e.created_by === me);
@@ -563,7 +566,7 @@ function demoAddEstimateVersion(id, me, v) {
   if (v.file_path) { e.file_path = v.file_path; e.file_name = v.file_name; }
   if (v.amount != null) e.amount = v.amount;
   if (e.job_id && v.file_path && db.jobs.some((j) => j.id === e.job_id)) {
-    db.photos.push({ id: uuid(), job_id: e.job_id, user_id: me, path: v.file_path, folder: "icr", file_name: v.file_name || "Estimate.pdf", mime: (v.file_name || "").toLowerCase().endsWith(".pdf") ? "application/pdf" : "image/jpeg", caption: `Estimate V${next}`, created_at: now });
+    db.photos.push({ id: uuid(), job_id: e.job_id, user_id: me, path: v.file_path, folder: "estimates", file_name: v.file_name || "Estimate.pdf", mime: (v.file_name || "").toLowerCase().endsWith(".pdf") ? "application/pdf" : "image/jpeg", caption: `Estimate V${next}`, created_at: now });
   }
   demoSave(db);
   return next;
@@ -581,7 +584,7 @@ function demoApproveEstimate(id, me) {
     end_date: e.proposed_end || null, start_time: "08:00", work_days: [1, 2, 3, 4, 5], status: "planned", priority: 2, created_by: me, created_at: new Date().toISOString() };
   db.jobs.push(job);
   db.job_members.push({ job_id: job.id, user_id: me, status: "approved", added_by: me, created_at: job.created_at });
-  if (e.file_path) db.photos.push({ id: uuid(), job_id: job.id, user_id: me, path: e.file_path, folder: "icr", file_name: e.file_name || "Estimate.pdf", mime: (e.file_name || "").toLowerCase().endsWith(".pdf") ? "application/pdf" : "image/jpeg", caption: `Approved estimate${curV ? ` (V${curV})` : ""}`, created_at: job.created_at });
+  if (e.file_path) db.photos.push({ id: uuid(), job_id: job.id, user_id: me, path: e.file_path, folder: "estimates", file_name: e.file_name || "Estimate.pdf", mime: (e.file_name || "").toLowerCase().endsWith(".pdf") ? "application/pdf" : "image/jpeg", caption: `Approved estimate${curV ? ` (V${curV})` : ""}`, created_at: job.created_at });
   Object.assign(e, { status: "approved", job_id: job.id, decided_by: me, decided_at: job.created_at });
   demoSave(db);
   return job.id;
@@ -722,6 +725,13 @@ function demoEnsureSeed() {
     ["Permit & inspections", "", 1, 615],
   ].map(([name, description, qty, rate], i) => ({ id: uuid(), estimate_id: lake.id, sort_order: i + 1, name, description, qty, rate,
     amount: Math.round(qty * rate * 100) / 100, source: "quickbooks", created_by: P.boss, created_at: ts(-9, 10) }));
+  // Shaped like a real QuickBooks PDF import: row numbers as names, the work in the description
+  db.estimate_items.push(...[
+    ["1.", "Service Demo: Remove all flooring and baseboards throughout (excluding bathrooms): Vinyl = 1709 sf Carpet = 593 sf", 1, 4579.75],
+    ["2.", "Service Family Room Demo: -remove roller shades from family room 4 windows -remove cabinetry on either side of fireplace", 1, 2845],
+    ["3.", "materials 40 bags of self leveler buckets screed", 1, 1575],
+  ].map(([name, description, qty, rate], i) => ({ id: uuid(), estimate_id: patel.id, sort_order: i + 1, name, description, qty, rate,
+    amount: rate, source: "quickbooks", created_by: P.boss, created_at: ts(-1, 15) })));
   db.estimate_payments = [];
   db.estimate_notes = [
     { id: uuid(), estimate_id: patel.id, user_id: P.boss2, body: "Client asked to price LVP in the dining room too — updated in V2.", created_at: ts(-1, 15, 5) },

@@ -383,7 +383,10 @@ export const FOLDERS = {
   icr: { label: "ICR", desc: "High-importance project documents", bossOnly: true },
   design: { label: "Design", desc: "Plans, drawings and design documents", bossOnly: true },
   photos: { label: "Photos", desc: "Photos from the job and specific tasks", bossOnly: false },
+  estimates: { label: "Estimates", desc: "Estimate PDFs. Only bosses can see this folder.", bossOnly: true, private: true },
 };
+// Folders this person may see (crew never see the Estimates folder: it has prices)
+const visibleFolders = (boss) => Object.entries(FOLDERS).filter(([, v]) => boss || !v.private);
 const fmtSize = (b) => (!b ? "" : b < 1024 * 1024 ? `${Math.max(1, Math.round(b / 1024))} KB` : `${(b / 1024 / 1024).toFixed(1)} MB`);
 const isPdfRow = (f) => (f.mime || "").includes("pdf");
 
@@ -399,7 +402,7 @@ function FilesTab({ job, detail, urls, reloadDetail }) {
   const s = useStore();
   const boss = isBoss();
   const input = useRef();
-  const [folder, setFolder] = useState(() => { try { return localStorage.getItem("jobFolder") || "photos"; } catch (_) { return "photos"; } });
+  const [folder, setFolder] = useState(() => { try { const f = localStorage.getItem("jobFolder"); return FOLDERS[f] && (boss || !FOLDERS[f].private) ? f : "photos"; } catch (_) { return "photos"; } });
   const [taskFilter, setTaskFilter] = useState("");
   const [uploadTask, setUploadTask] = useState("");
   const [busy, setBusy] = useState(0);
@@ -442,7 +445,7 @@ function FilesTab({ job, detail, urls, reloadDetail }) {
 
   return html`<div>
     ${detail.failed && html`<${LoadProblem} retry=${reloadDetail} />`}
-    <div class="folders">${Object.entries(FOLDERS).map(([k, v]) => html`<button key=${k} class="folder ${folder === k ? "on" : ""}" onClick=${() => { setFolder(k); setTaskFilter(""); }}>
+    <div class="folders">${visibleFolders(boss).map(([k, v]) => html`<button key=${k} class="folder ${folder === k ? "on" : ""}" onClick=${() => { setFolder(k); setTaskFilter(""); }}>
       <span class="folder-ic">${I.folder}</span><strong>${v.label}</strong><span class="small muted">${detail.filesLoaded ? ((n) => `${n} ${n === 1 ? "file" : "files"}`)(all.filter((f) => f.folder === k).length) : "…"}</span></button>`)}</div>
 
     <div class="row spread" style="margin:4px 0 12px"><div class="grow"><h2>${FOLDERS[folder].label}</h2><div class="small muted">${FOLDERS[folder].desc}</div></div></div>
@@ -485,7 +488,7 @@ function FilesTab({ job, detail, urls, reloadDetail }) {
 
     ${menu && html`<${Sheet} title=${menu.file_name || "File"} onClose=${() => setMenu(null)}>
       ${isPdfRow(menu) && html`<a class="btn block ghost" style="margin-bottom:10px" href=${urls[menu.path]} target="_blank" rel="noopener">Open</a>`}
-      ${boss && html`<${Field} label="Move to folder"><div class="seg">${Object.entries(FOLDERS).map(([k, v]) => html`<button type="button" key=${k} class=${menu.folder === k ? "on" : ""} onClick=${() => menu.folder !== k && move(menu, k)}>${v.label}</button>`)}</div></${Field}>`}
+      ${boss && html`<${Field} label="Move to folder"><div class="seg seg-wrap">${visibleFolders(true).map(([k, v]) => html`<button type="button" key=${k} class=${menu.folder === k ? "on" : ""} onClick=${() => menu.folder !== k && move(menu, k)}>${v.label}</button>`)}</div></${Field}>`}
       ${(menu.folder || "photos") === "photos" && jobTasks.length > 0 && html`<${Field} label="Task"><select value=${menu.task_id || ""} onChange=${(e) => act(() => api.update("photos", { id: menu.id }, { task_id: e.target.value || null }), "Saved").then(() => { setMenu(null); reloadDetail(); })}>
         <option value="">No task</option>${jobTasks.map((t) => html`<option key=${t.id} value=${t.id}>${t.title}</option>`)}</select></${Field}>`}
       <button class="btn block danger" onClick=${() => setConfirmDel(menu)}>${I.trash} Delete</button>

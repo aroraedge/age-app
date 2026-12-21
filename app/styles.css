@@ -729,3 +729,16 @@ input[type=date], input[type=time], input[type=datetime-local] { min-width: 0; m
 .eti-bar > .grow { white-space: nowrap; }
 .eti-bar .btn { white-space: nowrap; }
 @media (max-width: 430px) { .eti-bar .btn.ghost { display: none; } }
+.seg.seg-wrap { flex-wrap: wrap; }
+.span-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; }
+.span-row > * { min-width: 0; }
+.eti-span { display: inline-flex; align-items: center; gap: 6px; flex: none; max-width: 46%; padding: 7px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); font: inherit; font-size: 12.5px; font-weight: 650; text-align: left; line-height: 1.25; }
+.eti-span svg { width: 16px; height: 16px; flex: none; }
+.eti-span.empty { color: var(--accent-ink, var(--ink)); border-style: dashed; }
+.eti-item { flex-wrap: wrap; }
+@media (max-width: 520px) { .eti-main { flex: 1 1 50%; } .eti-span { order: 5; flex: 0 1 auto; margin-left: 40px; max-width: calc(100% - 40px); } .eti-item.is-task .eti-span { flex-basis: calc(100% - 40px); } }
+/* Line-item tasks on the Schedule */
+.cal-bar.li-task { background: color-mix(in srgb, var(--bc) 16%, var(--surface)); color: var(--ink); border: 1.5px dashed var(--bc); }
+.cal-legend-li { display: inline-flex; align-items: center; gap: 6px; }
+.cal-legend-li i { width: 16px; height: 9px; border-radius: 3px; border: 1.5px dashed var(--accent); }
+.cal-li-toggle { flex: none; align-self: flex-start; display: inline-flex; align-items: center; gap: 8px; }

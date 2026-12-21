@@ -2,10 +2,11 @@
 import * as api from "./api.js";
 import {
   html, useState, useEffect, useRef, useMemo,
-  useStore, isBoss, person, jobById, jobColor, crewOf, onSiteAt, go, today, isoDate, addDays, parseDate,
+  useStore, isBoss, person, jobById, jobColor, crewOf, assigneesOf, onSiteAt, go, today, isoDate, addDays, parseDate,
   fmtDate, fmtTime, firstName, I, Avatar, Empty,
 } from "./lib.js";
 import { EventSheet, ShiftSheet, EventCard, evColor, URGENCY } from "./screens.js";
+import { TaskSheet } from "./job.js";
 
 const VIEWS = [["day", "Day"], ["week", "Week"], ["month", "Month"], ["3month", "3 Month"]];
 const HOUR_PX = 48;
@@ -53,7 +54,7 @@ function title(view, anchor) {
 }
 
 // Give each multi-day bar a row ("lane") so bars in the same week never overlap.
-function lanes(spans, from, to) {
+function packLanes(spans, from, to, offset = 0) {
   const clipped = spans
     .filter((s) => s.start <= to && s.end >= from)
     .map((s) => ({ ...s, cs: s.start < from ? from : s.start, ce: s.end > to ? to : s.end }))
@@ -62,9 +63,15 @@ function lanes(spans, from, to) {
   for (const s of clipped) {
     let lane = laneEnds.findIndex((end) => end < s.cs);
     if (lane === -1) { lane = laneEnds.length; laneEnds.push(s.ce); } else laneEnds[lane] = s.ce;
-    s.lane = lane;
+    s.lane = lane + offset;
   }
-  return clipped;
+  return [clipped, laneEnds.length];
+}
+// Jobs and events get the top rows; line-item tasks go below them.
+function lanes(spans, from, to) {
+  const [top, n] = packLanes(spans.filter((s) => s.kind !== "lineitem"), from, to);
+  const [bottom] = packLanes(spans.filter((s) => s.kind === "lineitem"), from, to, n);
+  return [...top, ...bottom];
 }
 
 // Side-by-side columns for overlapping timed blocks in one day.
@@ -99,6 +106,10 @@ export function SchedulePage() {
   const [events, setEvents] = useState([]);
   const [sheet, setSheet] = useState(null);
   const [evSheet, setEvSheet] = useState(null);
+  const [taskOpen, setTaskOpen] = useState(null);
+  // Line-item tasks (from estimates) on the calendar: on by default, remembered per device
+  const [liOn, setLiOn] = useState(() => { try { return localStorage.getItem("calLineItems") !== "off"; } catch (_) { return true; } });
+  useEffect(() => { try { localStorage.setItem("calLineItems", liOn ? "on" : "off"); } catch (_) { /* ignore */ } }, [liOn]);
   useEffect(() => { try { localStorage.setItem("calView", view); localStorage.setItem("calScope", scope); } catch (_) { /* ignore */ } }, [view, scope]);
 
   const r = viewRange(view, anchor);
@@ -117,7 +128,14 @@ export function SchedulePage() {
   [s.jobs, s.members, shifts, scope]);
   const allDayEvents = events.filter((e) => !e.start_time).filter((e) => !mine || e.created_by === s.me.id || (e.assignees || []).includes(s.me.id))
     .map((e) => ({ kind: "event", id: e.id, ev: e, title: e.title, start: e.event_date, end: e.event_date, color: evColor(e), done: e.done }));
-  const spans = [...jobs, ...allDayEvents];
+  const liTasks = useMemo(() => s.tasks
+    .filter((t) => t.estimate_item_id && (t.start_date || t.due_date) && jobById(t.job_id))
+    .filter((t) => !mine || assigneesOf(t.id).includes(s.me.id))
+    .map((t) => {
+      const st = t.start_date || t.due_date, en = t.due_date && t.due_date >= st ? t.due_date : st;
+      return { kind: "lineitem", id: t.id, task: t, title: t.title, start: st, end: en, color: jobColor(t.job_id), done: t.status === "done", jobTitle: jobById(t.job_id)?.title };
+    }), [s.tasks, s.assignments, s.jobs, scope]);
+  const spans = [...jobs, ...allDayEvents, ...(liOn ? liTasks : [])];
   const timedEvents = events.filter((e) => e.start_time).filter((e) => !mine || e.created_by === s.me.id || (e.assignees || []).includes(s.me.id));
   const myShifts = shifts.filter((x) => !mine || x.user_id === s.me.id);
 
@@ -142,6 +160,7 @@ export function SchedulePage() {
 
   const open = (it) => {
     if (it.kind === "job") go("/job/" + it.id);
+    else if (it.kind === "lineitem") setTaskOpen(it.task);
     else if (it.kind === "event") setEvSheet({ ev: it.ev });
     else if (it.kind === "shift" && boss) setSheet({ shift: it.shift });
   };
@@ -169,6 +188,8 @@ export function SchedulePage() {
           <button class=${scope === "mine" ? "on" : ""} onClick=${() => setScope("mine")}>Mine</button>
           <button class=${scope === "all" ? "on" : ""} onClick=${() => setScope("all")}>Everyone</button>
         </div>
+        <button class="chip cal-li-toggle ${liOn ? "on" : ""}" aria-pressed=${liOn} onClick=${() => setLiOn(!liOn)}
+          title=${liOn ? "Hide line-item tasks" : "Show line-item tasks"}><span class="cal-legend-li"><i></i></span>Line items${liOn && liTasks.length ? ` · ${liTasks.length}` : ""}</button>
       </div>
     </div>
 
@@ -180,6 +201,7 @@ export function SchedulePage() {
 
     ${sheet && html`<${ShiftSheet} ...${sheet} onClose=${() => setSheet(null)} onSaved=${reload} />`}
     ${evSheet && html`<${EventSheet} ...${evSheet} onClose=${() => setEvSheet(null)} onSaved=${reload} />`}
+    ${taskOpen && html`<${TaskSheet} task=${s.tasks.find((x) => x.id === taskOpen.id) || taskOpen} onClose=${() => setTaskOpen(null)} />`}
   </main>`;
 }
 
@@ -188,16 +210,20 @@ function MonthGrid({ r, first, spans, chipsOn, open, openDay }) {
   const weeks = [];
   for (let d = parseDate(r.start); isoDate(d) <= r.end; d = addDays(d, 7)) weeks.push(range(d, 7));
   const month = first.getMonth();
-  const MAX_LANES = 3, MAX_CHIPS = 2;
+  const MAX_LANES = 3, MAX_LI = 2, MAX_CHIPS = 2;
   return html`<div class="cal-month">
     <div class="cal-dow">${DOW.map((d) => html`<span key=${d}>${d.slice(0, 1)}<span class="dow-rest">${d.slice(1)}</span></span>`)}</div>
     ${weeks.map((days) => {
-      const bars = lanes(spans, days[0], days[6]);
-      const shown = bars.filter((b) => b.lane < MAX_LANES);
-      const usedLanes = Math.min(MAX_LANES, bars.reduce((m, b) => Math.max(m, b.lane + 1), 0));
+      // Up to 3 rows for jobs/events, plus up to 2 rows for line-item tasks underneath
+      const all = lanes(spans, days[0], days[6]);
+      const nTop = all.filter((b) => b.kind !== "lineitem").reduce((m, b) => Math.max(m, b.lane + 1), 0);
+      const topRows = Math.min(MAX_LANES, nTop);
+      const bars = all.map((b) => (b.kind === "lineitem" ? { ...b, lane: topRows + (b.lane - nTop), over: b.lane - nTop >= MAX_LI } : { ...b, over: b.lane >= MAX_LANES }));
+      const shown = bars.filter((b) => !b.over);
+      const usedLanes = shown.reduce((m, b) => Math.max(m, b.lane + 1), 0);
       return html`<div class="cal-week" key=${days[0]} style=${`--lanes:${usedLanes}`}>
         ${days.map((d, i) => {
-          const hidden = bars.filter((b) => b.lane >= MAX_LANES && b.cs <= d && b.ce >= d).length;
+          const hidden = bars.filter((b) => b.over && b.cs <= d && b.ce >= d).length;
           const chips = chipsOn(d);
           const more = hidden + Math.max(0, chips.length - MAX_CHIPS);
           return html`<div key=${d} class="cal-cell ${parseDate(d).getMonth() !== month ? "out" : ""} ${d === today() ? "is-today" : ""}" style=${`grid-column:${i + 1};grid-row:1 / span ${usedLanes + 2}`}
@@ -210,9 +236,9 @@ function MonthGrid({ r, first, spans, chipsOn, open, openDay }) {
             </div>
           </div>`;
         })}
-        ${shown.map((b) => html`<button key=${b.kind + b.id} class="cal-bar ${b.done ? "done" : ""} ${b.cs !== b.start ? "cont-l" : ""} ${b.ce !== b.end ? "cont-r" : ""}"
+        ${shown.map((b) => html`<button key=${b.kind + b.id} class="cal-bar ${b.kind === "lineitem" ? "li-task" : ""} ${b.done ? "done" : ""} ${b.cs !== b.start ? "cont-l" : ""} ${b.ce !== b.end ? "cont-r" : ""}"
           style=${`--bc:${b.color};grid-column:${days.indexOf(b.cs) + 1} / span ${dayDiff(b.cs, b.ce) + 1};grid-row:${b.lane + 2}`}
-          onClick=${() => open(b)} title=${`${b.title} · ${fmtDate(b.start)}${b.end !== b.start ? " – " + fmtDate(b.end) : ""}`}>${b.title}</button>`)}
+          onClick=${() => open(b)} title=${`${b.jobTitle ? b.jobTitle + " · " : ""}${b.title} · ${fmtDate(b.start)}${b.end !== b.start ? " – " + fmtDate(b.end) : ""}`}>${b.title}</button>`)}
       </div>`;
     })}
   </div>`;
@@ -289,7 +315,7 @@ function TimeGrid({ days, spans, timedOn, open, openDay, newAt }) {
     </div>
     ${nLanes > 0 && html`<div class="tg-allday" style=${`--lanes:${nLanes}`}>
       <span class="tg-gutter small muted">all-day</span>
-      ${bars.map((b) => html`<button key=${b.kind + b.id} class="cal-bar ${b.done ? "done" : ""} ${b.cs !== b.start ? "cont-l" : ""} ${b.ce !== b.end ? "cont-r" : ""}"
+      ${bars.map((b) => html`<button key=${b.kind + b.id} class="cal-bar ${b.kind === "lineitem" ? "li-task" : ""} ${b.done ? "done" : ""} ${b.cs !== b.start ? "cont-l" : ""} ${b.ce !== b.end ? "cont-r" : ""}"
         style=${`--bc:${b.color};grid-column:${days.indexOf(b.cs) + 2} / span ${dayDiff(b.cs, b.ce) + 1};grid-row:${b.lane + 1}`}
         onClick=${() => open(b)}>${b.title}</button>`)}
     </div>`}

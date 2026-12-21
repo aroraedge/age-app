@@ -6,11 +6,42 @@ import * as api from "./api.js";
 import {
   html, useState, useEffect, useMemo,
   S, useStore, act, toast, isBoss, activePeople, crewOf, assigneesOf, go,
+  addDays, isoDate, parseDate, today, fmtDate,
   TASK_STATUS, I, AvatarStack, Sheet, Field, PeoplePicker, Empty,
 } from "./lib.js";
 import { TaskSheet } from "./job.js";
+import { itemLabel } from "./items.js";
 
 const money = (n) => "$" + Number(n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+// Crew-facing text never carries dollar amounts (QuickBooks descriptions sometimes include them)
+export const noMoney = (t) => String(t || "").replace(/\$\s?\d[\d,]*(\.\d{1,2})?/g, "").replace(/[ \t]{2,}/g, " ").trim();
+const DAYMS = 86400000;
+const nDays = (a, b) => Math.round((parseDate(b) - parseDate(a)) / DAYMS) + 1;
+const plusDays = (d, n) => isoDate(addDays(parseDate(d), n));
+const lenText = (n) => (n % 7 === 0 ? `${n / 7} ${n === 7 ? "week" : "weeks"}` : `${n} ${n === 1 ? "day" : "days"}`);
+export function spanText(t) {
+  if (t.start_date && t.due_date) return `${fmtDate(t.start_date)}${t.due_date !== t.start_date ? " – " + fmtDate(t.due_date) : ""} · ${lenText(nDays(t.start_date, t.due_date))}`;
+  if (t.due_date) return `Due ${fmtDate(t.due_date)}`;
+  return "";
+}
+
+// Start date + how long. Returns the finish date through onChange.
+function SpanFields({ start, setStart, len, setLen, unit, setUnit, label = "Starts" }) {
+  const days = Math.max(0, Number(len) || 0) * (unit === "weeks" ? 7 : 1);
+  return html`<div>
+    <div class="span-row">
+      <${Field} label=${label}><input type="date" value=${start} onInput=${(e) => setStart(e.target.value)} /></${Field}>
+      <${Field} label="How long"><div class="row" style="gap:6px">
+        <input type="number" inputmode="numeric" min="1" max="365" value=${len} onInput=${(e) => setLen(e.target.value)} aria-label="Length" style="width:76px" />
+        <select value=${unit} onChange=${(e) => setUnit(e.target.value)} aria-label="Days or weeks"><option value="days">days</option><option value="weeks">weeks</option></select>
+      </div></${Field}>
+    </div>
+    <div class="chips" style="margin:-2px 0 8px">${[[1, "days", "1 day"], [2, "days", "2 days"], [3, "days", "3 days"], [5, "days", "5 days"], [1, "weeks", "1 week"], [2, "weeks", "2 weeks"]].map(([n, u, l]) =>
+      html`<button type="button" key=${l} class="chip ${Number(len) === n && unit === u ? "on" : ""}" onClick=${() => { setLen(String(n)); setUnit(u); }}>${l}</button>`)}</div>
+    ${start && days > 0 && html`<p class="small muted" style="margin:0 0 12px">Finishes ${fmtDate(plusDays(start, days - 1), { weekday: "short", month: "short", day: "numeric" })}</p>`}
+  </div>`;
+}
+
 const qtyText = (q) => { const n = Number(q); return Number.isInteger(n) ? String(n) : String(+n.toFixed(3)); };
 
 export function EtiTab({ job }) {
@@ -19,6 +50,7 @@ export function EtiTab({ job }) {
   const [picked, setPicked] = useState([]);
   const [making, setMaking] = useState(null);   // list of items to turn into tasks
   const [openTask, setOpenTask] = useState(null);
+  const [spanFor, setSpanFor] = useState(null);
   const [linkId, setLinkId] = useState("");
 
   async function load() {
@@ -96,18 +128,20 @@ export function EtiTab({ job }) {
           const t = taskByItem[it.id];
           const who = t ? assigneesOf(t.id) : [];
           const on = picked.includes(it.id);
+          const lb = itemLabel(it);
           return html`<div key=${it.id} class="eti-item ${t ? "is-task" : ""} ${on ? "on" : ""}">
             ${t ? html`<span class="eti-check done" aria-hidden="true">${I.check}</span>`
-              : html`<button class="eti-check ${on ? "on" : ""}" aria-label=${on ? "Unselect " + it.name : "Select " + it.name} onClick=${() => toggle(it.id)}>${on ? I.check : ""}</button>`}
+              : html`<button class="eti-check ${on ? "on" : ""}" aria-label=${(on ? "Unselect " : "Select ") + lb.title} onClick=${() => toggle(it.id)}>${on ? I.check : ""}</button>`}
             <button class="eti-main" onClick=${() => (t ? setOpenTask(t) : toggle(it.id))}>
-              <span class="eti-name">${it.name}</span>
-              ${it.description && html`<span class="eti-desc">${it.description}</span>`}
+              <span class="eti-name">${lb.title}</span>
+              ${lb.detail && lb.detail !== lb.title && html`<span class="eti-desc">${lb.detail}</span>`}
               <span class="eti-sub">
                 <span>${qtyText(it.qty)} × ${money(it.rate)} = <strong>${money(it.amount)}</strong></span>
                 ${t ? html`<span class="eti-status st-${t.status}">Task · ${TASK_STATUS[t.status]}</span>${!who.length && html`<span class="eti-warn">Nobody assigned</span>`}`
                   : html`<span class="muted">Not a task yet</span>`}
               </span>
             </button>
+            ${t && html`<button class="eti-span ${spanText(t) ? "" : "empty"}" onClick=${() => setSpanFor(t)} aria-label=${"Time span for " + lb.title}>${I.calendar}<span>${spanText(t) || "Set time span"}</span></button>`}
             ${t && who.length > 0 && html`<${AvatarStack} ids=${who} max=${3} size=${26} />`}
             ${!t && html`<button class="btn sm ghost eti-one" onClick=${() => setMaking([it])}>Assign</button>`}
           </div>`;
@@ -124,35 +158,45 @@ export function EtiTab({ job }) {
     </div>`}
 
     ${making && html`<${MakeTasksSheet} job=${job} items=${making} onClose=${() => setMaking(null)} onDone=${() => { setMaking(null); setPicked([]); }} />`}
+    ${spanFor && html`<${SpanSheet} task=${s.tasks.find((x) => x.id === spanFor.id) || spanFor} job=${job} onClose=${() => setSpanFor(null)} />`}
     ${openTask && html`<${TaskSheet} task=${s.tasks.find((x) => x.id === openTask.id) || openTask} onClose=${() => setOpenTask(null)} />`}
   </div>`;
 }
 
-// Turns one or more line items into tasks on this job, assigned to the chosen crew.
+// Turns one or more line items into tasks on this job, assigned to the chosen crew,
+// each with an optional time span (start + how long) that shows on the Schedule.
 function MakeTasksSheet({ job, items, onClose, onDone }) {
   const s = useStore();
   const [who, setWho] = useState([]);
-  const [start, setStart] = useState("");
-  const [due, setDue] = useState("");
+  const [start, setStart] = useState(() => (job.start_date && job.start_date > today() ? job.start_date : today()));
+  const [len, setLen] = useState("");
+  const [unit, setUnit] = useState("days");
+  const [order, setOrder] = useState("each");   // "each" = one after another, "same" = same dates
   const [busy, setBusy] = useState(false);
   const people = useMemo(() => {
     const crew = new Set(crewOf(job.id));
     return [...activePeople()].sort((a, b) => (crew.has(b.id) - crew.has(a.id)) || a.full_name.localeCompare(b.full_name));
   }, [job.id, s.profiles, s.members]);
+  const days = Math.max(0, Math.round(Number(len) || 0)) * (unit === "weeks" ? 7 : 1);
+  const many = items.length > 1;
 
   async function make() {
-    if (start && due && start > due) return toast("The start date is after the due date.", "error");
+    if (len && days < 1) return toast("Enter how many days or weeks", "error");
+    if (days && !start) return toast("Pick a start date", "error");
     setBusy(true);
     const n = items.length;
     const ok = await act(async () => {
       const base = Date.now();
       const rows = items.map((it, i) => {
+        const lb = itemLabel(it);
         const row = {
-          job_id: job.id, title: it.name.slice(0, 200), description: it.description || null,
-          priority: 2, status: "todo", sort_order: base + i, created_by: S.me.id, estimate_item_id: it.id,
-          due_date: due || null,
+          job_id: job.id, title: noMoney(lb.title).slice(0, 200) || "Task", description: noMoney(lb.detail) || null,
+          priority: 2, status: "todo", sort_order: base + i, created_by: S.me.id, estimate_item_id: it.id, due_date: null,
         };
-        if (start) row.start_date = start;
+        if (days) {
+          const st = order === "each" && many ? plusDays(start, i * days) : start;
+          row.start_date = st; row.due_date = plusDays(st, days - 1);
+        }
         return row;
       });
       const made = await api.insert("tasks", rows);
@@ -167,17 +211,43 @@ function MakeTasksSheet({ job, items, onClose, onDone }) {
     if (ok) onDone();
   }
 
-  return html`<${Sheet} title=${items.length === 1 ? "Make a task" : `Make ${items.length} tasks`} onClose=${onClose}
+  return html`<${Sheet} title=${many ? `Make ${items.length} tasks` : "Make a task"} onClose=${onClose}
     footer=${html`<button class="btn ghost" onClick=${onClose}>Cancel</button>
       <button class="btn" disabled=${busy} onClick=${make}>${busy ? "Saving…" : who.length ? "Create & assign" : "Create tasks"}</button>`}>
-    <ul class="eti-list">${items.slice(0, 8).map((it) => html`<li key=${it.id}>${it.name}</li>`)}
+    <ul class="eti-list">${items.slice(0, 8).map((it) => html`<li key=${it.id}>${itemLabel(it).title}</li>`)}
       ${items.length > 8 && html`<li class="muted">…and ${items.length - 8} more</li>`}</ul>
-    <p class="small muted" style="margin:6px 0 14px">Each line item becomes its own task on <strong>${job.title}</strong>. The crew sees the task and its details, never the prices.</p>
+    <p class="small muted" style="margin:6px 0 14px">Each line item becomes its own task on <strong>${job.title}</strong>. The crew sees the task and its details, never prices or dollar amounts.</p>
     <${Field} label="Assign to"><${PeoplePicker} value=${who} onChange=${setWho} people=${people} /></${Field}>
-    <div class="gantt-dates">
-      <${Field} label="Start date (optional)"><input type="date" value=${start} onInput=${(e) => setStart(e.target.value)} /></${Field}>
-      <${Field} label="Due date (optional)"><input type="date" value=${due} min=${start || undefined} onInput=${(e) => setDue(e.target.value)} /></${Field}>
-    </div>
-    ${!who.length && html`<p class="small muted">You can leave this empty and assign people later from the Tasks tab.</p>`}
+    <div class="field-label" style="margin-top:4px">Time span <span class="muted" style="font-weight:500">(optional, shows on the Schedule)</span></div>
+    <${SpanFields} start=${start} setStart=${setStart} len=${len} setLen=${setLen} unit=${unit} setUnit=${setUnit} label=${many && order === "each" ? "First one starts" : "Starts"} />
+    ${many && days > 0 && html`<${Field} label="Scheduling"><div class="seg">
+      <button type="button" class=${order === "each" ? "on" : ""} onClick=${() => setOrder("each")}>One after another</button>
+      <button type="button" class=${order === "same" ? "on" : ""} onClick=${() => setOrder("same")}>All at once</button></div>
+      <p class="small muted" style="margin:6px 0 0">${order === "each"
+        ? `Each takes ${lenText(days)}, back to back: all ${items.length} done by ${fmtDate(plusDays(start, items.length * days - 1))}.`
+        : `All ${items.length} run ${fmtDate(start)} – ${fmtDate(plusDays(start, days - 1))}.`}</p></${Field}>`}
+    ${!who.length && html`<p class="small muted">You can leave "Assign to" empty and assign people later from the Tasks tab.</p>`}
+  </${Sheet}>`;
+}
+
+// Change (or clear) the time span of a task that came from a line item.
+function SpanSheet({ task, job, onClose }) {
+  const startInit = task.start_date || task.due_date || (job.start_date && job.start_date > today() ? job.start_date : today());
+  const lenInit = task.start_date && task.due_date ? nDays(task.start_date, task.due_date) : 1;
+  const [start, setStart] = useState(startInit);
+  const [len, setLen] = useState(String(lenInit % 7 === 0 ? lenInit / 7 : lenInit));
+  const [unit, setUnit] = useState(lenInit % 7 === 0 ? "weeks" : "days");
+  const days = Math.max(0, Math.round(Number(len) || 0)) * (unit === "weeks" ? 7 : 1);
+  async function save(clear) {
+    if (!clear && (!start || days < 1)) return toast("Pick a start date and how long", "error");
+    const patch = clear ? { start_date: null, due_date: null } : { start_date: start, due_date: plusDays(start, days - 1) };
+    if (await act(() => api.update("tasks", { id: task.id }, patch), clear ? "Dates cleared" : "Time span saved")) onClose();
+  }
+  return html`<${Sheet} title="Time span" onClose=${onClose}
+    footer=${html`${(task.start_date || task.due_date) && html`<button class="btn ghost" onClick=${() => save(true)}>Clear dates</button>`}
+      <button class="btn ghost" onClick=${onClose}>Cancel</button><button class="btn" onClick=${() => save(false)}>Save</button>`}>
+    <p style="margin:0 0 12px"><strong>${task.title}</strong></p>
+    <${SpanFields} start=${start} setStart=${setStart} len=${len} setLen=${setLen} unit=${unit} setUnit=${setUnit} />
+    <p class="small muted" style="margin:0">Shows on the Schedule calendar under <strong>Line items</strong>, and on this job's Gantt chart.</p>
   </${Sheet}>`;
 }

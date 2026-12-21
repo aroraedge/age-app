@@ -5,6 +5,7 @@
 // - Payments: record a payment against specific line items (or as a deposit). A line item that's
 //   paid in full is locked: it can't be selected for payment again or have its price changed.
 import * as api from "./api.js";
+import { itemLabel } from "./items.js";
 import {
   html, useState, useEffect, useRef, useMemo,
   useStore, act, toast, person, firstName, fmtDate, today, I, Sheet, Field, Confirm,
@@ -76,7 +77,7 @@ export function MoneyPanel({ est, onChanged }) {
     ${items.length > 0 && html`<div class="li-list">${items.map((i) => {
       const pd = paidByItem[i.id] || 0; const full = isPaid(i);
       return html`<button key=${i.id} class="li-row ${full ? "paid" : ""}" onClick=${() => setSheet({ kind: "item", item: i })}>
-        <span class="li-main"><strong>${i.name || "Item"}</strong>${i.description && html`<span class="li-desc">${i.description}</span>`}
+        <span class="li-main"><strong>${itemLabel(i).title}</strong>${itemLabel(i).detail && itemLabel(i).detail !== itemLabel(i).title && html`<span class="li-desc">${itemLabel(i).detail}</span>`}
           <span class="li-math">${Number(i.qty)} × ${money(i.rate)}</span></span>
         <span class="li-amt">${money(i.amount)}
           ${full ? html`<span class="li-badge paid">${I.check} Paid</span>` : pd > 0 ? html`<span class="li-badge part">${money(pd)} paid</span>` : null}</span>
@@ -102,7 +103,7 @@ export function MoneyPanel({ est, onChanged }) {
       ${pays.map((p) => html`<div class="li" key=${p.id}>
         <span class="grow" style="min-width:0"><strong>${money(p.amount)} · ${p.method || "Payment"}${p.reference ? " #" + p.reference : ""}</strong>
           <span class="small">${fmtDate(p.paid_on)}${p.recorded_by ? " · " + firstName(person(p.recorded_by)) : ""} ·
-            ${(p.allocations || []).length ? (p.allocations || []).map((a) => (items.find((i) => i.id === a.item_id)?.name || "item")).join(", ") : "Deposit / general"}</span>
+            ${(p.allocations || []).length ? (p.allocations || []).map((a) => (items.find((i) => i.id === a.item_id) ? itemLabel(items.find((i) => i.id === a.item_id)).title : "item")).join(", ") : "Deposit / general"}</span>
           ${p.note && html`<span class="small">${p.note}</span>`}</span>
         <button class="icon-btn" aria-label="Delete payment" onClick=${() => setDelPay(p)}>${I.trash}</button>
       </div>`)}</div>`}
@@ -144,7 +145,7 @@ function ItemSheet({ est, item, count, paidAmt, onClose, onSaved }) {
       <${Field} label="Amount"><input type="text" disabled value=${isNaN(amount) ? "" : money(amount)} /></${Field}>
     </div>
     ${locked && html`<p class="small muted">${money(paidAmt)} has been paid on this item, so its price is locked. Delete that payment first to change it.</p>`}
-    ${del && html`<${Confirm} title="Delete this line item?" text=${`“${item.name}” will be removed from the estimate.`} onClose=${() => setDel(false)}
+    ${del && html`<${Confirm} title="Delete this line item?" text=${`“${itemLabel(item).title}” will be removed from the estimate.`} onClose=${() => setDel(false)}
       onOk=${async () => { if (await act(() => api.remove("estimate_items", { id: item.id }), "Line item deleted")) { onSaved(); onClose(); } }} />`}
   </${Sheet}>`;
 }
@@ -195,7 +196,7 @@ function PaySheet({ est, items, paidByItem, balance, onClose, onSaved }) {
         const l = left(i); const full = l <= 0.004;
         return html`<label key=${i.id} class="pay-item ${full ? "paid" : ""} ${sel.includes(i.id) ? "on" : ""}">
           <input type="checkbox" disabled=${full} checked=${sel.includes(i.id)} onChange=${() => toggle(i.id)} />
-          <span class="grow"><strong>${i.name}</strong><span class="small">${full ? "Paid in full" : l < Number(i.amount) ? `${money(l)} left of ${money(i.amount)}` : money(i.amount)}</span></span>
+          <span class="grow"><strong>${itemLabel(i).title}</strong><span class="small">${full ? "Paid in full" : l < Number(i.amount) ? `${money(l)} left of ${money(i.amount)}` : money(i.amount)}</span></span>
           ${full && html`<span class="li-badge paid">${I.check} Paid</span>`}
         </label>`;
       })}</div>
@@ -383,7 +384,7 @@ export function parseTable(grid, { pdf = false } = {}) {
       const cells = r.filter((c) => c);
       const nums = [];
       while (cells.length && !isNaN(num(cells[cells.length - 1])) && nums.length < 4) nums.unshift(num(cells.pop()));
-      if (cells.length && /^\d{1,3}$/.test(cells[0]) && cells.length > 1) cells.shift(); // row number
+      if (cells.length && /^\d{1,3}[.)]?$/.test(cells[0]) && cells.length > 1) cells.shift(); // row number ("2" or "2.")
       if (cells.length && /^\d{1,2}\/\d{1,2}\/\d{2,4}$/.test(cells[0])) cells.shift(); // service date
       if (nums.length >= 2 && cells.length) {
         const amount = nums[nums.length - 1];
